@@ -7,11 +7,11 @@
     "windowsArm64Url": "https://github.com/Jman100/plix/releases/latest/download/plix_windows.exe",
     "windowsSha256": "c0fcb6e51bf85407e59d00b6ed9020074adb6eba75562de5f6f6c680d897fe22",
     "linuxUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_linux.deb",
-    "linuxSha256": "d9172fa0e36edf56dd76b39c930c713349ec3bbd5954af674395c6921a39e444",
+    "linuxSha256": "9b91e565bb67a557789d1a52279e6de9b5a79d77fe262d911641b8509ddd0d51",
     "linuxArchUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_linux_arch.pkg.tar.zst",
-    "linuxArchSha256": "0f3680eb4b251d0514a44c6513cef04713fa34aa3ba893bbb9d115640ef8d891",
+    "linuxArchSha256": "5900d95dc0e565faca2f186ec5b7b64a7dbfbe25adb5e4c380357b31c4b0c400",
     "linuxTarballUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_linux_portable.tar.gz",
-    "linuxTarballSha256": "3b06e68e9d2361ce91df6043c620a3ca085e53cd57a5ceebcda09d7cb9e9161d",
+    "linuxTarballSha256": "c8e07f79eb593d354f39513d6dbbcb54c6ebf4ec0b4dce874a1e4844fdc26180",
     "releaseNotes": "- Match Content Frame Rate (Android / Android TV): Added a Playback Settings toggle to switch the display refresh rate to match the playing video when supported and restore the default mode on stop.\n- Playback Overlay Frame Rate Badge: Added a live video frame rate badge (`fps`) to the top playback overlay directly to the right of the bitrate badge.\n- Requests Movie Detail Enhancements: Added a Top-Billed Cast row under the movie description (with TV-optimized sizing and portrait scrolling), placed the director alongside the release date, and added separate HD and 4K Go to Movie buttons when available in multiple libraries on the same server.\n- Offline Library Auto-Recheck & Empty State: Automatically rechecks offline favorite libraries during Home refreshes and displays an offline message with a Retry button when all libraries are offline.\n- Accurate HDR Badges: Fixed HDR detection so streams only show an HDR label when actual HDR metadata is present.\n- App Version Bump: v1.11.4 (versionCode 63)",
     "releaseDate": "2026-11-28"
 }
