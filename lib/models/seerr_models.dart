@@ -199,11 +199,15 @@ class SeerrMediaDetails {
   final int? mediaStatus;
   final int? mediaStatus4k;
   final String? ratingKey;
+  final String? ratingKey4k;
   final String? jellyfinMediaId;
+  final String? jellyfinMediaId4k;
   final bool has4kRequest;
   final bool hasStandardRequest;
   final List<SeerrSeason> seasons;
   final List<SeerrVideo> relatedVideos;
+  final List<SeerrCastMember> cast;
+  final List<String> directors;
   final String? firstAirDate;
   final String? theatricalReleaseDate;
   final String? digitalReleaseDate;
@@ -222,15 +226,21 @@ class SeerrMediaDetails {
     this.mediaStatus,
     this.mediaStatus4k,
     this.ratingKey,
+    this.ratingKey4k,
     this.jellyfinMediaId,
+    this.jellyfinMediaId4k,
     this.has4kRequest = false,
     this.hasStandardRequest = false,
     required this.seasons,
     this.relatedVideos = const [],
+    this.cast = const [],
+    this.directors = const [],
     this.firstAirDate,
     this.theatricalReleaseDate,
     this.digitalReleaseDate,
   });
+
+  String get directorLabel => directors.join(', ');
 
   static String formatDate(String? raw) {
     if (raw == null || raw.trim().isEmpty) return '';
@@ -296,7 +306,9 @@ class SeerrMediaDetails {
     final mediaInfoStatus = mediaInfo?['status'] as int?;
     final mediaInfoStatus4k = mediaInfo?['status4k'] as int?;
     final ratingKey = mediaInfo?['ratingKey']?.toString();
+    final ratingKey4k = mediaInfo?['ratingKey4k']?.toString();
     final jellyfinMediaId = mediaInfo?['jellyfinMediaId']?.toString();
+    final jellyfinMediaId4k = mediaInfo?['jellyfinMediaId4k']?.toString();
 
     final seasonStatusMap = <int, int>{};
     if (mediaInfo != null && mediaInfo['seasons'] is List) {
@@ -407,6 +419,33 @@ class SeerrMediaDetails {
         : null;
     final digitalReleaseDate = !isTvType ? extractReleaseDate(json['releases'], 4) : null;
 
+    final castList = <SeerrCastMember>[];
+    final directorList = <String>[];
+    final credits = json['credits'];
+    if (credits is Map) {
+      if (credits['cast'] is List) {
+        for (final c in (credits['cast'] as List).take(15)) {
+          if (c is Map<String, dynamic>) {
+            final member = SeerrCastMember.fromJson(c);
+            if (member.name.isNotEmpty) {
+              castList.add(member);
+            }
+          }
+        }
+      }
+      if (credits['crew'] is List) {
+        for (final cr in credits['crew'] as List) {
+          if (cr is Map) {
+            final job = cr['job']?.toString().toLowerCase() ?? '';
+            final name = cr['name']?.toString().trim() ?? '';
+            if (job == 'director' && name.isNotEmpty && !directorList.contains(name)) {
+              directorList.add(name);
+            }
+          }
+        }
+      }
+    }
+
     return SeerrMediaDetails(
       id: json['id'] as int? ?? 0,
       mediaType: mediaType,
@@ -421,14 +460,47 @@ class SeerrMediaDetails {
       mediaStatus: mediaInfoStatus,
       mediaStatus4k: mediaInfoStatus4k,
       ratingKey: ratingKey,
+      ratingKey4k: ratingKey4k,
       jellyfinMediaId: jellyfinMediaId,
+      jellyfinMediaId4k: jellyfinMediaId4k,
       has4kRequest: has4k,
       hasStandardRequest: hasStd,
       seasons: seasonList,
       relatedVideos: videoList,
+      cast: castList,
+      directors: directorList,
       firstAirDate: firstAirDate,
       theatricalReleaseDate: theatricalReleaseDate,
       digitalReleaseDate: digitalReleaseDate,
+    );
+  }
+}
+
+class SeerrCastMember {
+  final int id;
+  final String name;
+  final String? character;
+  final String? profilePath;
+
+  const SeerrCastMember({
+    required this.id,
+    required this.name,
+    this.character,
+    this.profilePath,
+  });
+
+  String get profileUrl {
+    if (profilePath == null || profilePath!.isEmpty) return '';
+    if (profilePath!.startsWith('http')) return profilePath!;
+    return 'https://image.tmdb.org/t/p/w185$profilePath';
+  }
+
+  factory SeerrCastMember.fromJson(Map<String, dynamic> json) {
+    return SeerrCastMember(
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      name: json['name']?.toString().trim() ?? '',
+      character: json['character']?.toString().trim(),
+      profilePath: json['profilePath']?.toString(),
     );
   }
 }

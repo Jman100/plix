@@ -469,9 +469,7 @@ class JellyfinMediaService {
 
             (cTransfer?.toLowerCase().contains('2084') ?? false) ||
 
-            (cTransfer?.toLowerCase().contains('smpte2084') ?? false) ||
-
-            (cPrimaries?.toLowerCase().contains('2020') ?? false)) {
+            (cTransfer?.toLowerCase().contains('smpte2084') ?? false)) {
 
           if (hdrType != 'DOVI' && hdrType != 'HDR10+' && hdrType != 'HLG') hdrType = 'HDR10';
 

@@ -471,6 +471,16 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
   StreamSubscription<int>? _durSub;
+  StreamSubscription<double>? _fpsSub;
+  double? _detectedVideoFps;
+
+  String get _formattedFrameRate {
+    final fps = _detectedVideoFps;
+    if (fps != null && fps > 0) {
+      return PlexMediaItem.formatFrameRateValue(fps);
+    }
+    return _currentItem.formattedFrameRate;
+  }
 
 
 
@@ -1214,6 +1224,12 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
     });
 
+    _fpsSub = _nativePlayer.onVideoFrameRateChanged.listen((fps) {
+      if (mounted && fps > 0 && _detectedVideoFps != fps) {
+        setState(() => _detectedVideoFps = fps);
+      }
+    });
+
 
 
     _playSub = _nativePlayer.onIsPlayingChanged.distinct().listen((playing) {
@@ -1742,6 +1758,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
       final screenOff = prefs.getBool('continue_playback_screen_off') ?? false;
+      final matchFrameRate = prefs.getBool(ProfileService.key('match_content_frame_rate')) ??
+          prefs.getBool('match_content_frame_rate') ??
+          false;
 
       _continuePlaybackScreenOff = screenOff;
       final anon = _isLocalDownloaded ||
@@ -1757,6 +1776,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
       _nativePlayer.setScreenOffPlayback(screenOff);
+      _nativePlayer.setMatchContentFrameRate(matchFrameRate);
 
 
 
@@ -3952,6 +3972,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
       }
 
+      _detectedVideoFps = null;
       await _nativePlayer.play(
 
 
@@ -5380,6 +5401,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
 
+      _detectedVideoFps = null;
       _nativePlayer.play(
 
 
@@ -7649,6 +7671,7 @@ void _showSubtitleSelector() {
 
 
 
+      _detectedVideoFps = null;
       await _nativePlayer.play(
 
         url: streamUrl,
@@ -7877,6 +7900,7 @@ void _showSubtitleSelector() {
 
 
     _durSub?.cancel();
+    _fpsSub?.cancel();
 
 
 
@@ -13842,6 +13866,18 @@ void _showSubtitleSelector() {
 
 
 
+                                                ),
+
+
+
+
+
+
+
+                                              // Frame rate badge
+                                              if (_formattedFrameRate.isNotEmpty)
+                                                _OsdBadge(
+                                                  label: _formattedFrameRate,
                                                 ),
 
 

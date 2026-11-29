@@ -62,7 +62,10 @@ class _SeerrRequestDialogState extends State<SeerrRequestDialog> {
   final Set<int> _selectedSeasons = {};
   bool _isSubmitting = false;
   bool _isLocatingMedia = false;
+  bool _isLocating4kMedia = false;
   bool _isLocatingTrailer = false;
+  PlexMediaItem? _hdMovieItem;
+  PlexMediaItem? _uhdMovieItem;
   String? _errorMessage;
 
   final FocusNode _closeButtonFocus = FocusNode();
@@ -71,6 +74,7 @@ class _SeerrRequestDialogState extends State<SeerrRequestDialog> {
   final FocusNode _requestedStandardFocus = FocusNode();
   final FocusNode _requested4kFocus = FocusNode();
   final FocusNode _goToMediaFocus = FocusNode();
+  final FocusNode _goToMedia4kFocus = FocusNode();
   final FocusNode _watchTrailerFocus = FocusNode();
   final FocusNode _cancelButtonFocus = FocusNode();
   final FocusNode _allSeasonsFocus = FocusNode();
@@ -93,6 +97,7 @@ class _SeerrRequestDialogState extends State<SeerrRequestDialog> {
     _requestedStandardFocus.dispose();
     _requested4kFocus.dispose();
     _goToMediaFocus.dispose();
+    _goToMedia4kFocus.dispose();
     _watchTrailerFocus.dispose();
     _cancelButtonFocus.dispose();
     _allSeasonsFocus.dispose();
@@ -138,6 +143,10 @@ class _SeerrRequestDialogState extends State<SeerrRequestDialog> {
             }
           }
         });
+
+        if (details != null && details.isMovie && details.isAnyAvailable) {
+          _resolveAvailableMovieCopies(details);
+        }
       }
     } catch (e) {
       if (mounted) {
@@ -253,46 +262,138 @@ class _SeerrRequestDialogState extends State<SeerrRequestDialog> {
     }
   }
 
-  Future<void> _goToMedia() async {
-    if (_isLocatingMedia) return;
-    setState(() => _isLocatingMedia = true);
+  bool _isItem4k(PlexMediaItem item) => item.formattedResolution == '4K';
+
+  bool get _hasBothHdAnd4kMovies {
+    final isMovie = widget.item.isMovie || (_details?.isMovie == true);
+    if (!isMovie) return false;
+    if (_hdMovieItem != null &&
+        _uhdMovieItem != null &&
+        _hdMovieItem!.ratingKey != _uhdMovieItem!.ratingKey) {
+      return true;
+    }
+    return _details?.isStandardAvailable == true && _details?.is4kAvailable == true;
+  }
+
+  Future<void> _resolveAvailableMovieCopies(SeerrMediaDetails details) async {
+    final targetTitle = (details.title.isNotEmpty ? details.title : widget.item.title).trim();
+    final service = PlexMediaService.forServer(widget.server);
+    PlexMediaItem? hdItem;
+    PlexMediaItem? uhdItem;
+
+    void assignItem(PlexMediaItem item) {
+      if (_isItem4k(item)) {
+        uhdItem ??= item;
+      } else {
+        hdItem ??= item;
+      }
+    }
+
+    try {
+      if (widget.server.isPlex) {
+        if (details.ratingKey != null && details.ratingKey!.isNotEmpty) {
+          try {
+            final item = await service.getItemMetadata(details.ratingKey!);
+            assignItem(item);
+          } catch (_) {}
+        }
+        if (details.ratingKey4k != null &&
+            details.ratingKey4k!.isNotEmpty &&
+            details.ratingKey4k != details.ratingKey) {
+          try {
+            final item4k = await service.getItemMetadata(details.ratingKey4k!);
+            assignItem(item4k);
+          } catch (_) {}
+        }
+      }
+
+      if (hdItem == null || uhdItem == null) {
+        final searchResults = await service.search(targetTitle);
+        for (final it in searchResults) {
+          if ((it.isMovie || it.type == 'movie') &&
+              it.title.trim().toLowerCase() == targetTitle.toLowerCase()) {
+            assignItem(it);
+          }
+        }
+      }
+    } catch (_) {}
+
+    if (!mounted) return;
+    if (hdItem != null || uhdItem != null) {
+      setState(() {
+        _hdMovieItem = hdItem;
+        _uhdMovieItem = uhdItem;
+      });
+    }
+  }
+
+  Future<void> _goToMedia({bool? prefer4k}) async {
+    if (_isLocatingMedia || _isLocating4kMedia) return;
+    setState(() {
+      if (prefer4k == true) {
+        _isLocating4kMedia = true;
+      } else {
+        _isLocatingMedia = true;
+      }
+    });
 
     PlexMediaItem? matchedItem;
+    if (prefer4k == false && _hdMovieItem != null) {
+      matchedItem = _hdMovieItem;
+    } else if (prefer4k == true && _uhdMovieItem != null) {
+      matchedItem = _uhdMovieItem;
+    }
+
     final isTv = widget.item.isTv || (_details?.isTv == true);
     final targetTitle = (_details?.title.isNotEmpty == true ? _details!.title : widget.item.title).trim();
 
-    try {
-      // 1. If Plex ratingKey is known from Seerr mediaInfo
-      if (widget.server.isPlex && _details?.ratingKey != null && _details!.ratingKey!.isNotEmpty) {
-        try {
-          matchedItem = await PlexMediaService.forServer(widget.server).getItemMetadata(_details!.ratingKey!);
-        } catch (_) {}
-      }
+    if (matchedItem == null) {
+      try {
+        final service = PlexMediaService.forServer(widget.server);
+        // 1. If Plex ratingKey is known from Seerr mediaInfo
+        final preferredKey = prefer4k == true
+            ? (_details?.ratingKey4k?.isNotEmpty == true ? _details!.ratingKey4k : _details?.ratingKey)
+            : _details?.ratingKey;
+        if (widget.server.isPlex && preferredKey != null && preferredKey.isNotEmpty) {
+          try {
+            final candidate = await service.getItemMetadata(preferredKey);
+            if (prefer4k == null || _isItem4k(candidate) == prefer4k) {
+              matchedItem = candidate;
+            }
+          } catch (_) {}
+        }
 
-      // 2. Search on server by title
-      if (matchedItem == null) {
-        final searchResults = await PlexMediaService.forServer(widget.server).search(targetTitle);
-        for (final it in searchResults) {
-          if (it.title.trim().toLowerCase() == targetTitle.toLowerCase()) {
-            if (isTv && (it.isShow || it.type == 'show')) {
-              matchedItem = it;
-              break;
-            } else if (!isTv && (it.isMovie || it.type == 'movie')) {
-              matchedItem = it;
-              break;
+        // 2. Search on server by title
+        if (matchedItem == null) {
+          final searchResults = await service.search(targetTitle);
+          final exactMatches = <PlexMediaItem>[];
+          for (final it in searchResults) {
+            if (it.title.trim().toLowerCase() == targetTitle.toLowerCase()) {
+              if (isTv && (it.isShow || it.type == 'show')) {
+                exactMatches.add(it);
+              } else if (!isTv && (it.isMovie || it.type == 'movie')) {
+                exactMatches.add(it);
+              }
             }
           }
+          if (prefer4k != null) {
+            matchedItem = exactMatches.where((it) => _isItem4k(it) == prefer4k).firstOrNull;
+          }
+          matchedItem ??= exactMatches.firstOrNull;
+          matchedItem ??= searchResults.where((it) {
+            return isTv ? (it.isShow || it.type == 'show') : (it.isMovie || it.type == 'movie');
+          }).firstOrNull;
         }
-        matchedItem ??= searchResults.where((it) {
-          return isTv ? (it.isShow || it.type == 'show') : (it.isMovie || it.type == 'movie');
-        }).firstOrNull;
+      } catch (e) {
+        debugPrint('[SeerrRequestDialog] _goToMedia error: $e');
       }
-    } catch (e) {
-      debugPrint('[SeerrRequestDialog] _goToMedia error: $e');
     }
 
     if (!mounted) return;
-    setState(() => _isLocatingMedia = false);
+    setState(() {
+      _isLocatingMedia = false;
+      _isLocating4kMedia = false;
+    });
 
     if (matchedItem != null) {
       Navigator.of(context).pop(false);
@@ -695,40 +796,91 @@ class _SeerrRequestDialogState extends State<SeerrRequestDialog> {
                           if (isMovie) ...[
                             // 1. Available: "Go to Movie" button (primary)
                             //    Not Available: "Watch Trailer" button (primary, in its place)
-                            if (_details?.isAnyAvailable == true || mediaStatus == 5)
-                              PlixButton(
-                                label: _isLocatingMedia ? 'Opening...' : 'Go to Movie',
-                                fontSize: 12.5,
-                                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
-                                icon: _isLocatingMedia
-                                    ? const SizedBox(
-                                        width: 14,
-                                        height: 14,
-                                        child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
-                                      )
-                                    : const Icon(Icons.play_arrow_rounded, size: 16),
-                                isPrimary: true,
-                                focusNode: _goToMediaFocus,
-                                onRight: () {
-                                  if (_details?.isStandardAvailable != true && mediaStatus != 5) {
-                                    if (_details?.isStandardRequestedOrAvailable == true) {
-                                      _requestedStandardFocus.requestFocus();
+                            if (_details?.isAnyAvailable == true || mediaStatus == 5) ...[
+                              if (_hasBothHdAnd4kMovies) ...[
+                                PlixButton(
+                                  label: _isLocatingMedia ? 'Opening...' : 'Go to Movie (HD)',
+                                  fontSize: 12.5,
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                  icon: _isLocatingMedia
+                                      ? const SizedBox(
+                                          width: 14,
+                                          height: 14,
+                                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                                        )
+                                      : const Icon(Icons.play_arrow_rounded, size: 16),
+                                  isPrimary: true,
+                                  focusNode: _goToMediaFocus,
+                                  onRight: () => _goToMedia4kFocus.requestFocus(),
+                                  onPressed: _isLocatingMedia ? () {} : () => _goToMedia(prefer4k: false),
+                                ),
+                                PlixButton(
+                                  label: _isLocating4kMedia ? 'Opening...' : 'Go to Movie (4K)',
+                                  fontSize: 12.5,
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                  icon: _isLocating4kMedia
+                                      ? const SizedBox(
+                                          width: 14,
+                                          height: 14,
+                                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white70),
+                                        )
+                                      : const Icon(Icons.four_k_rounded, size: 16),
+                                  isPrimary: false,
+                                  focusNode: _goToMedia4kFocus,
+                                  onLeft: () => _goToMediaFocus.requestFocus(),
+                                  onRight: () {
+                                    if (_details?.isStandardAvailable != true && mediaStatus != 5) {
+                                      if (_details?.isStandardRequestedOrAvailable == true) {
+                                        _requestedStandardFocus.requestFocus();
+                                      } else {
+                                        _submitStandardFocus.requestFocus();
+                                      }
+                                    } else if (_details?.is4kAvailable != true) {
+                                      if (_details?.is4kRequestedOrAvailable == true) {
+                                        _requested4kFocus.requestFocus();
+                                      } else {
+                                        _submit4kFocus.requestFocus();
+                                      }
                                     } else {
-                                      _submitStandardFocus.requestFocus();
+                                      _cancelButtonFocus.requestFocus();
                                     }
-                                  } else if (_details?.is4kAvailable != true) {
-                                    if (_details?.is4kRequestedOrAvailable == true) {
-                                      _requested4kFocus.requestFocus();
+                                  },
+                                  onPressed: _isLocating4kMedia ? () {} : () => _goToMedia(prefer4k: true),
+                                ),
+                              ] else
+                                PlixButton(
+                                  label: _isLocatingMedia ? 'Opening...' : 'Go to Movie',
+                                  fontSize: 12.5,
+                                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                                  icon: _isLocatingMedia
+                                      ? const SizedBox(
+                                          width: 14,
+                                          height: 14,
+                                          child: CircularProgressIndicator(strokeWidth: 2, color: Colors.black),
+                                        )
+                                      : const Icon(Icons.play_arrow_rounded, size: 16),
+                                  isPrimary: true,
+                                  focusNode: _goToMediaFocus,
+                                  onRight: () {
+                                    if (_details?.isStandardAvailable != true && mediaStatus != 5) {
+                                      if (_details?.isStandardRequestedOrAvailable == true) {
+                                        _requestedStandardFocus.requestFocus();
+                                      } else {
+                                        _submitStandardFocus.requestFocus();
+                                      }
+                                    } else if (_details?.is4kAvailable != true) {
+                                      if (_details?.is4kRequestedOrAvailable == true) {
+                                        _requested4kFocus.requestFocus();
+                                      } else {
+                                        _submit4kFocus.requestFocus();
+                                      }
                                     } else {
-                                      _submit4kFocus.requestFocus();
+                                      _cancelButtonFocus.requestFocus();
                                     }
-                                  } else {
-                                    _cancelButtonFocus.requestFocus();
-                                  }
-                                },
-                                onPressed: _isLocatingMedia ? () {} : _goToMedia,
-                              )
-                            else
+                                  },
+                                  onPressed: _isLocatingMedia ? () {} : () => _goToMedia(),
+                                ),
+                            ] else
                               PlixButton(
                                 label: _isLocatingTrailer ? 'Loading...' : 'Watch Trailer',
                                 fontSize: 12.5,
@@ -908,7 +1060,7 @@ class _SeerrRequestDialogState extends State<SeerrRequestDialog> {
                                 isPrimary: true,
                                 focusNode: _goToMediaFocus,
                                 onRight: () => _cancelButtonFocus.requestFocus(),
-                                onPressed: _isLocatingMedia ? () {} : _goToMedia,
+                                 onPressed: _isLocatingMedia ? () {} : () => _goToMedia(),
                               )
                             else if (_isAllAvailableOrRequested)
                               PlixButton(
@@ -981,7 +1133,11 @@ class _SeerrRequestDialogState extends State<SeerrRequestDialog> {
                                     _submitStandardFocus.requestFocus();
                                   }
                                 } else if (_details?.isAnyAvailable == true || mediaStatus == 5) {
-                                  _goToMediaFocus.requestFocus();
+                                  if (_hasBothHdAnd4kMovies) {
+                                    _goToMedia4kFocus.requestFocus();
+                                  } else {
+                                    _goToMediaFocus.requestFocus();
+                                  }
                                 } else {
                                   _watchTrailerFocus.requestFocus();
                                 }
@@ -1176,7 +1332,8 @@ class _SeerrRequestDialogState extends State<SeerrRequestDialog> {
                   child: _buildTvSeasonSelector(),
                 ),
               ] else ...[
-                Expanded(
+                Flexible(
+                  fit: FlexFit.loose,
                   child: SingleChildScrollView(
                     child: Text(
                       overview,
@@ -1188,6 +1345,11 @@ class _SeerrRequestDialogState extends State<SeerrRequestDialog> {
                     ),
                   ),
                 ),
+                if (isMovie && (_details?.cast.isNotEmpty == true)) ...[
+                  const SizedBox(height: 14),
+                  _buildCastRow(isCompact: false),
+                  if (PlixDeviceHelper.isTelevision) const SizedBox(height: 16),
+                ],
               ],
             ],
           ),
@@ -1212,12 +1374,129 @@ class _SeerrRequestDialogState extends State<SeerrRequestDialog> {
       if (digital.isNotEmpty) {
         items.add(_buildReleaseDateChip(Icons.ondemand_video_rounded, 'Digital', digital));
       }
+      if (_details?.directors.isNotEmpty == true) {
+        items.add(_buildReleaseDateChip(Icons.movie_creation_outlined, 'Director', _details!.directorLabel));
+      }
     }
     if (items.isEmpty) return const SizedBox.shrink();
     return Wrap(
       spacing: 12,
       runSpacing: 4,
       children: items,
+    );
+  }
+
+  Widget _buildCastRow({required bool isCompact}) {
+    final cast = _details?.cast ?? [];
+    if (cast.isEmpty) return const SizedBox.shrink();
+
+    final isTv = !isCompact && PlixDeviceHelper.isTelevision;
+    final itemWidth = isTv ? 96.0 : 68.0;
+    final avatarSize = isTv ? 80.0 : 48.0;
+    final spacing = isTv ? 12.0 : 10.0;
+
+    Widget buildActorTile(SeerrCastMember actor) {
+      return SizedBox(
+        width: itemWidth,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ClipOval(
+              child: Container(
+                width: avatarSize,
+                height: avatarSize,
+                color: PlixTheme.card,
+                child: actor.profileUrl.isNotEmpty
+                    ? CachedNetworkImage(
+                        imageUrl: actor.profileUrl,
+                        fit: BoxFit.cover,
+                        errorWidget: (_, __, ___) => Icon(
+                          Icons.person_rounded,
+                          color: PlixTheme.textMuted,
+                          size: avatarSize * 0.5,
+                        ),
+                      )
+                    : Icon(
+                        Icons.person_rounded,
+                        color: PlixTheme.textMuted,
+                        size: avatarSize * 0.5,
+                      ),
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(
+              actor.name,
+              maxLines: 2,
+              textAlign: TextAlign.center,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                color: Colors.white,
+                fontSize: isTv ? 12 : 11,
+                fontWeight: FontWeight.w600,
+                height: 1.15,
+              ),
+            ),
+            if (actor.character != null && actor.character!.isNotEmpty)
+              Text(
+                actor.character!,
+                maxLines: 1,
+                textAlign: TextAlign.center,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: PlixTheme.textMuted,
+                  fontSize: isTv ? 10.5 : 10,
+                  height: 1.15,
+                ),
+              ),
+          ],
+        ),
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        const Text(
+          'TOP BILLED CAST',
+          style: TextStyle(
+            color: PlixTheme.textMuted,
+            fontSize: 10.5,
+            fontWeight: FontWeight.bold,
+            letterSpacing: 0.8,
+          ),
+        ),
+        const SizedBox(height: 8),
+        if (isCompact)
+          SizedBox(
+            height: 98,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: cast.length,
+              separatorBuilder: (_, __) => SizedBox(width: spacing),
+              itemBuilder: (_, idx) => buildActorTile(cast[idx]),
+            ),
+          )
+        else
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final maxAllowed = isTv ? 6 : cast.length;
+              final fitCount = ((constraints.maxWidth + spacing) / (itemWidth + spacing))
+                  .floor()
+                  .clamp(1, cast.length < maxAllowed ? cast.length : maxAllowed);
+              final visible = cast.take(fitCount).toList();
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (int i = 0; i < visible.length; i++) ...[
+                    if (i > 0) SizedBox(width: spacing),
+                    buildActorTile(visible[i]),
+                  ],
+                ],
+              );
+            },
+          ),
+      ],
     );
   }
 
@@ -1329,6 +1608,11 @@ class _SeerrRequestDialogState extends State<SeerrRequestDialog> {
             style: const TextStyle(color: PlixTheme.textSecondary, fontSize: 13, height: 1.4),
           ),
           const SizedBox(height: 10),
+          if (isMovie && (_details?.cast.isNotEmpty == true)) ...[
+            const SizedBox(height: 4),
+            _buildCastRow(isCompact: true),
+            const SizedBox(height: 10),
+          ],
           if (isTv) ...[
             Divider(color: PlixTheme.cardBorder, height: 1),
             const SizedBox(height: 6),

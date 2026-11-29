@@ -28,6 +28,7 @@ class NativePlayerService {
   final _pipModeController = StreamController<bool>.broadcast();
   final _physicalOrientationController = StreamController<String>.broadcast();
   final _bufferingController = StreamController<bool>.broadcast();
+  final _videoFrameRateController = StreamController<double>.broadcast();
 
   Stream<int> get onPositionUpdate => _positionController.stream;
   Stream<int> get onDurationReady => _durationController.stream;
@@ -39,6 +40,7 @@ class NativePlayerService {
   Stream<bool> get onPipModeChanged => _pipModeController.stream;
   Stream<String> get onDevicePhysicalOrientationChanged => _physicalOrientationController.stream;
   Stream<bool> get onBufferingChanged => _bufferingController.stream;
+  Stream<double> get onVideoFrameRateChanged => _videoFrameRateController.stream;
 
   static bool get useMediaKit =>
       Platform.isWindows || Platform.isIOS || Platform.isLinux || Platform.isMacOS;
@@ -240,6 +242,12 @@ class NativePlayerService {
         final orientation = call.arguments?['orientation']?.toString() ?? '';
         if (orientation.isNotEmpty) {
           _physicalOrientationController.add(orientation);
+        }
+        break;
+      case 'onVideoFrameRateChanged':
+        final fps = (call.arguments?['fps'] as num?)?.toDouble() ?? 0.0;
+        if (fps > 0) {
+          _videoFrameRateController.add(fps);
         }
         break;
       case 'onBufferingChanged':
@@ -570,6 +578,15 @@ class NativePlayerService {
     if (useMediaKit) return;
     try {
       await _channel.invokeMethod('setScreenOffPlayback', {
+        'enabled': enabled,
+      });
+    } catch (_) {}
+  }
+
+  Future<void> setMatchContentFrameRate(bool enabled) async {
+    if (useMediaKit) return;
+    try {
+      await _channel.invokeMethod('setMatchContentFrameRate', {
         'enabled': enabled,
       });
     } catch (_) {}

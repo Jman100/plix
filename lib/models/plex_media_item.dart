@@ -655,11 +655,9 @@ class PlexMediaItem {
     if (hType.isNotEmpty && hType != 'sdr') return true;
     final trc = colorTrc?.toLowerCase() ?? '';
     final prof = videoProfile?.toLowerCase() ?? '';
-    final prim = colorPrimaries?.toLowerCase() ?? '';
     final dov = doviTitle?.toLowerCase() ?? '';
     final disp = videoDisplayTitle?.toLowerCase() ?? '';
     final extDisp = videoExtendedDisplayTitle?.toLowerCase() ?? '';
-    final res = videoResolution?.toLowerCase() ?? '';
     return trc.contains('smpte2084') ||
         trc.contains('arib') ||
         trc.contains('2084') ||
@@ -673,9 +671,7 @@ class PlexMediaItem {
         disp.contains('dovi') ||
         extDisp.contains('hdr') ||
         hasDynamicMetadata ||
-        prim.contains('2020') ||
-        doviProfile != null ||
-        ((prof.contains('main 10') || prof.contains('high 10')) && (res == '4k' || res == '2160' || res == 'uhd'));
+        doviProfile != null;
   }
 
   String get hdrBadge {
@@ -800,6 +796,34 @@ class PlexMediaItem {
       return '${(bitrate! / 1000).toStringAsFixed(1)} Mbps';
     }
     return '$bitrate kbps';
+  }
+
+  static String formatFrameRateValue(double fps) {
+    if (fps <= 0) return '';
+    if ((fps - fps.roundToDouble()).abs() < 0.01) {
+      return '${fps.round()} fps';
+    }
+    if ((fps - 23.976).abs() < 0.01) return '23.976 fps';
+    if ((fps - 29.97).abs() < 0.01) return '29.97 fps';
+    if ((fps - 59.94).abs() < 0.01) return '59.94 fps';
+    return '${fps.toStringAsFixed(2)} fps';
+  }
+
+  String get formattedFrameRate {
+    final raw = videoFrameRate?.trim() ?? '';
+    if (raw.isEmpty) return '';
+    final lower = raw.toLowerCase();
+    if (lower == 'ntsc') return '29.97 fps';
+    if (lower == 'pal') return '25 fps';
+    final cleaned = lower
+        .replaceAll('fps', '')
+        .replaceAll(RegExp(r'[pi]$'), '')
+        .trim();
+    final parsed = double.tryParse(cleaned);
+    if (parsed != null && parsed > 0) {
+      return formatFrameRateValue(parsed);
+    }
+    return raw;
   }
 
   String get formattedAirDate {

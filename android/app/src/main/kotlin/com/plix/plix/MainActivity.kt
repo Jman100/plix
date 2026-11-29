@@ -23,6 +23,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.view.Display
 import android.view.KeyEvent
 import android.view.OrientationEventListener
 import android.view.SurfaceHolder
@@ -104,6 +105,8 @@ class MainActivity: FlutterActivity() {
         }
 
     private var screenOffPlaybackEnabled: Boolean? = null
+    private var matchContentFrameRateEnabled: Boolean? = null
+    private var lastAppliedDisplayModeFps: Float? = null
 
     private fun isScreenOffPlaybackAllowed(): Boolean {
         if (screenOffPlaybackEnabled != null) {
@@ -112,6 +115,18 @@ class MainActivity: FlutterActivity() {
         return try {
             val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
             prefs.getBoolean("flutter.continue_playback_screen_off", false)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun isMatchContentFrameRateEnabled(): Boolean {
+        if (matchContentFrameRateEnabled != null) {
+            return matchContentFrameRateEnabled == true
+        }
+        return try {
+            val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
+            prefs.getBoolean("flutter.match_content_frame_rate", false)
         } catch (_: Exception) {
             false
         }
@@ -560,6 +575,24 @@ class MainActivity: FlutterActivity() {
                     screenOffPlaybackEnabled = enabled
                     if (!isTv) {
                         exoPlayer?.setWakeMode(if (enabled) C.WAKE_MODE_NETWORK else C.WAKE_MODE_NONE)
+                    }
+                    result.success(true)
+                }
+                "setMatchContentFrameRate" -> {
+                    val enabled = call.argument<Boolean>("enabled") ?: false
+                    matchContentFrameRateEnabled = enabled
+                    mainHandler.post {
+                        val player = exoPlayer
+                        if (player != null) {
+                            if (enabled) {
+                                val fps = player.videoFormat?.frameRate ?: 0f
+                                if (fps > 0f) {
+                                    applyMatchContentFrameRate(fps)
+                                }
+                            } else {
+                                resetDisplayMode()
+                            }
+                        }
                     }
                     result.success(true)
                 }
@@ -1107,7 +1140,15 @@ class MainActivity: FlutterActivity() {
             setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
         }
 
-        val player = ExoPlayer.Builder(this, renderersFactory).build().apply {
+        val player = ExoPlayer.Builder(this, renderersFactory)
+            .setVideoChangeFrameRateStrategy(
+                if (isMatchContentFrameRateEnabled()) {
+                    C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS
+                } else {
+                    C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF
+                }
+            )
+            .build().apply {
             val audioAttributes = AudioAttributes.Builder()
                 .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
                 .setUsage(C.USAGE_MEDIA)
@@ -1161,6 +1202,15 @@ class MainActivity: FlutterActivity() {
                             nativePlayerChannel?.invokeMethod("onBufferingChanged", mapOf("isBuffering" to true))
                         }
                     } else if (playbackState == Player.STATE_READY) {
+                        val fps = exoPlayer?.videoFormat?.frameRate ?: 0f
+                        if (fps > 0f) {
+                            if (isMatchContentFrameRateEnabled()) {
+                                applyMatchContentFrameRate(fps)
+                            }
+                            mainHandler.post {
+                                nativePlayerChannel?.invokeMethod("onVideoFrameRateChanged", mapOf("fps" to fps.toDouble()))
+                            }
+                        }
                         mainHandler.post {
                             nativePlayerChannel?.invokeMethod("onBufferingChanged", mapOf("isBuffering" to false))
                             nativePlayerChannel?.invokeMethod("onPlayerReady", mapOf(
@@ -1195,6 +1245,15 @@ class MainActivity: FlutterActivity() {
                         applySubtitleSelection()
                     }
                     applyAudioSelection()
+                    val fps = exoPlayer?.videoFormat?.frameRate ?: 0f
+                    if (fps > 0f) {
+                        if (isMatchContentFrameRateEnabled()) {
+                            applyMatchContentFrameRate(fps)
+                        }
+                        mainHandler.post {
+                            nativePlayerChannel?.invokeMethod("onVideoFrameRateChanged", mapOf("fps" to fps.toDouble()))
+                        }
+                    }
                 }
 
                 override fun onCues(cueGroup: CueGroup) {
@@ -1272,8 +1331,74 @@ class MainActivity: FlutterActivity() {
         pollRunnable = null
     }
 
+    private fun applyMatchContentFrameRate(fps: Float) {
+        if (!isMatchContentFrameRateEnabled() || fps <= 0f) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        val prev = lastAppliedDisplayModeFps
+        if (prev != null && kotlin.math.abs(prev - fps) < 0.01f) return
+        mainHandler.post {
+            try {
+                val display = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    this.display
+                } else {
+                    @Suppress("DEPRECATION")
+                    windowManager.defaultDisplay
+                } ?: return@post
+                val currentMode = display.mode ?: return@post
+                val sameResModes = display.supportedModes.filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                if (sameResModes.isEmpty()) return@post
+
+                val exactMatch = sameResModes
+                    .filter { kotlin.math.abs(it.refreshRate - fps) < 0.15f }
+                    .minByOrNull { kotlin.math.abs(it.refreshRate - fps) }
+                val nearMatch = sameResModes
+                    .filter { kotlin.math.abs(it.refreshRate - fps) < 0.5f }
+                    .minByOrNull { kotlin.math.abs(it.refreshRate - fps) }
+                val multipleMatch = (2..5).firstNotNullOfOrNull { mult ->
+                    val target = fps * mult
+                    sameResModes
+                        .filter { kotlin.math.abs(it.refreshRate - target) < 0.15f }
+                        .minByOrNull { kotlin.math.abs(it.refreshRate - target) }
+                }
+
+                val bestMode = exactMatch ?: nearMatch ?: multipleMatch ?: return@post
+                lastAppliedDisplayModeFps = fps
+                if (bestMode.modeId != currentMode.modeId) {
+                    val attrs = window.attributes
+                    attrs.preferredDisplayModeId = bestMode.modeId
+                    window.attributes = attrs
+                    android.util.Log.d(
+                        "PlixFrameRate",
+                        "Switched display mode to ${bestMode.physicalWidth}x${bestMode.physicalHeight}@${bestMode.refreshRate}Hz for ${fps}fps video"
+                    )
+                }
+            } catch (e: Exception) {
+                android.util.Log.w("PlixFrameRate", "Failed to apply display mode for ${fps}fps", e)
+            }
+        }
+    }
+
+    private fun resetDisplayMode() {
+        lastAppliedDisplayModeFps = null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return
+        mainHandler.post {
+            try {
+                val attrs = window.attributes
+                if (attrs.preferredDisplayModeId != 0) {
+                    attrs.preferredDisplayModeId = 0
+                    window.attributes = attrs
+                    android.util.Log.d("PlixFrameRate", "Reset display mode to system default")
+                }
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun stopPlayback() {
         stopPeriodicUpdates()
+        resetDisplayMode()
         updatePipParams(false)
         selectedAudioIndex = null
         selectedAudioLanguage = null

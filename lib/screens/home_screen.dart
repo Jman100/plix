@@ -826,7 +826,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             _libraries = userLibraries;
             _isLoading = false;
             _isOffline = true;
-            _errorMessage = 'All your connected servers are offline';
+            _errorMessage = 'All your libraries are offline';
           });
         }
         return;
@@ -960,7 +960,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               final exp = activeServers.firstWhere((s) => s.isAuthExpired);
               _errorMessage = 'Authentication expired for ${exp.name}. Please reconnect in Customize Servers.';
             } else if (allServersOffline) {
-              _errorMessage = 'All your connected servers are offline';
+              _errorMessage = 'All your libraries are offline';
             } else {
               _errorMessage = 'Could not load libraries from your connected servers.';
             }
@@ -1208,6 +1208,56 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
+  Future<void> _recheckOfflineLibraries() async {
+    final offlineLibs = _libraries.where((l) => !l.isServerOnline).toList();
+    if (offlineLibs.isEmpty) return;
+
+    // Collect distinct offline servers to re-probe
+    final offlineServerIds = offlineLibs.map((l) => l.serverId).whereType<String>().toSet();
+    final serverCandidates = <String, PlexServer>{};
+    for (final s in _activeServers) {
+      if (offlineServerIds.contains(s.clientIdentifier)) {
+        serverCandidates[s.clientIdentifier] = s;
+      }
+    }
+    for (final lib in offlineLibs) {
+      if (lib.server != null && lib.serverId != null) {
+        serverCandidates.putIfAbsent(lib.serverId!, () => lib.server!);
+      }
+    }
+    if (serverCandidates.isEmpty) return;
+
+    final reconnectedServers = <String, PlexServer>{};
+    await Future.wait(serverCandidates.values.map((server) async {
+      try {
+        final resolvedUri = await widget.serverService.testAndResolveBestConnection(server);
+        if (resolvedUri != null && resolvedUri.isNotEmpty) {
+          server.activeConnectionUri = resolvedUri;
+          reconnectedServers[server.clientIdentifier] = server;
+        }
+      } catch (_) {}
+    }));
+
+    if (reconnectedServers.isEmpty || !mounted) return;
+
+    setState(() {
+      _activeServers = _activeServers
+          .map((s) => reconnectedServers[s.clientIdentifier] ?? s)
+          .toList();
+      _libraries = _libraries.map((lib) {
+        final reconnected = reconnectedServers[lib.serverId];
+        if (reconnected != null) {
+          return lib.copyWith(server: reconnected, isServerOnline: true);
+        }
+        return lib;
+      }).toList();
+      if (_libraries.any((l) => l.isServerOnline)) {
+        _isOffline = false;
+        _errorMessage = null;
+      }
+    });
+  }
+
   Future<void> _refreshContinueWatching({
     String? openedRatingKey,
     String? previousFirstKey,
@@ -1223,6 +1273,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       return;
     }
     try {
+      await _recheckOfflineLibraries();
       List<PlexServer> targetServers = List.from(_activeServers);
       if (targetServers.isEmpty) {
         final token = await widget.authService.getSavedToken() ?? '';
@@ -2541,7 +2592,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             ),
                             const SizedBox(height: 16),
                             Text(
-                              _isOffline ? 'You are offline' : _errorMessage!,
+                              _errorMessage ?? 'You are offline',
                               textAlign: TextAlign.center,
                               style: const TextStyle(
                                 color: Colors.white,

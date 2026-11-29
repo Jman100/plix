@@ -51,11 +51,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _autoSkipIntro = false;
   bool _playTvThemes = true;
   bool _continuePlaybackScreenOff = false;
+  bool _matchContentFrameRate = false;
   bool _showTvCastCrew = false; // Default false
   final FocusNode _tvCastCrewFocusNode = FocusNode();
   final FocusNode _skipIntroFocusNode = FocusNode();
   final FocusNode _themeFocusNode = FocusNode();
   final FocusNode _screenOffFocusNode = FocusNode();
+  final FocusNode _matchFrameRateFocusNode = FocusNode();
   final FocusNode _hwdecFocusNode = FocusNode();
   final FocusNode _showRatingsFocusNode = FocusNode();
   final FocusNode _downloadDirFocusNode = FocusNode();
@@ -330,6 +332,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _autoSkipIntro = prefs.getBool(ProfileService.key('auto_skip_intro')) ?? prefs.getBool('auto_skip_intro') ?? false;
         _playTvThemes = prefs.getBool(ProfileService.key('play_tv_show_themes')) ?? prefs.getBool('play_tv_show_themes') ?? true;
         _continuePlaybackScreenOff = prefs.getBool(ProfileService.key('continue_playback_screen_off')) ?? prefs.getBool('continue_playback_screen_off') ?? false;
+        _matchContentFrameRate = prefs.getBool(ProfileService.key('match_content_frame_rate')) ?? prefs.getBool('match_content_frame_rate') ?? false;
         _showTvCastCrew = prefs.getBool(ProfileService.key('tv_player_cast_crew')) ?? prefs.getBool('tv_player_cast_crew') ?? false;
         _hwdecMode = prefs.getString('desktop_hwdec_mode') ?? NativePlayerService.hwdecMode;
         _quickRewindSeconds = prefs.getInt(ProfileService.key('quick_rewind_seconds')) ?? prefs.getInt('quick_rewind_seconds') ?? 10;
@@ -784,6 +787,17 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (_) {}
   }
 
+  Future<void> _toggleMatchContentFrameRate() async {
+    final newVal = !_matchContentFrameRate;
+    setState(() => _matchContentFrameRate = newVal);
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool(ProfileService.key('match_content_frame_rate'), newVal);
+    await prefs.setBool('match_content_frame_rate', newVal);
+    try {
+      await NativePlayerService().setMatchContentFrameRate(newVal);
+    } catch (_) {}
+  }
+
   Future<void> _toggleShowTvCastCrew() async {
     final newVal = !_showTvCastCrew;
     setState(() => _showTvCastCrew = newVal);
@@ -834,6 +848,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _manageLibrariesFocusNode.dispose();
     _seerrFocusNode.dispose();
     _requestsToggleFocusNode.dispose();
+    _matchFrameRateFocusNode.dispose();
     _aboutClientFocusNode.dispose();
     _aboutVersionFocusNode.dispose();
     _aboutWebsiteFocusNode.dispose();
@@ -1116,9 +1131,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     onUp: () => _rewindFocusNode.requestFocus(),
                     onDown: () => isMobile
                         ? _screenOffFocusNode.requestFocus()
-                        : (PlixDeviceHelper.isDesktop
-                            ? _hwdecFocusNode.requestFocus()
-                            : _showRatingsFocusNode.requestFocus()),
+                        : (Platform.isAndroid
+                            ? _matchFrameRateFocusNode.requestFocus()
+                            : (PlixDeviceHelper.isDesktop
+                                ? _hwdecFocusNode.requestFocus()
+                                : _showRatingsFocusNode.requestFocus())),
                     title: 'Skip Ahead Duration',
                     subtitle: 'Seconds skipped forward when pressing D-pad Right or Fast Forward on remote',
                     trailing: '${_skipAheadSeconds}s',
@@ -1130,12 +1147,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     _SettingsActionTile(
                       focusNode: _screenOffFocusNode,
                       onUp: () => _skipFocusNode.requestFocus(),
-                      onDown: () => _showRatingsFocusNode.requestFocus(),
+                      onDown: () => Platform.isAndroid
+                          ? _matchFrameRateFocusNode.requestFocus()
+                          : _showRatingsFocusNode.requestFocus(),
                       title: 'Continue playback with screen off',
                       subtitle: 'Keep playing audio in the background when your screen is turned off',
                       trailing: _continuePlaybackScreenOff ? 'Enabled' : 'Disabled',
                       isInteractive: true,
                       onTap: _toggleContinuePlaybackScreenOff,
+                    ),
+                  ],
+                  if (Platform.isAndroid) ...[
+                    const SizedBox(height: 10),
+                    _SettingsActionTile(
+                      focusNode: _matchFrameRateFocusNode,
+                      onUp: () => isMobile
+                          ? _screenOffFocusNode.requestFocus()
+                          : _skipFocusNode.requestFocus(),
+                      onDown: () => _showRatingsFocusNode.requestFocus(),
+                      title: 'Match Content Frame Rate',
+                      subtitle: 'Switch display refresh rate to match the playing video when supported',
+                      trailing: _matchContentFrameRate ? 'Enabled' : 'Disabled',
+                      isInteractive: true,
+                      onTap: _toggleMatchContentFrameRate,
                     ),
                   ] else if (PlixDeviceHelper.isDesktop) ...[
                     const SizedBox(height: 10),
@@ -1177,11 +1211,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     builder: (context, _) {
                       return _SettingsActionTile(
                         focusNode: _showRatingsFocusNode,
-                        onUp: () => isMobile
-                            ? _screenOffFocusNode.requestFocus()
-                            : (PlixDeviceHelper.isDesktop
-                                ? _hwdecFocusNode.requestFocus()
-                                : _skipFocusNode.requestFocus()),
+                        onUp: () => Platform.isAndroid
+                            ? _matchFrameRateFocusNode.requestFocus()
+                            : (isMobile
+                                ? _screenOffFocusNode.requestFocus()
+                                : (PlixDeviceHelper.isDesktop
+                                    ? _hwdecFocusNode.requestFocus()
+                                    : _skipFocusNode.requestFocus())),
                         onDown: () => _themeFocusNode.requestFocus(),
                         title: 'Show Ratings',
                         subtitle: 'Display Rotten Tomatoes scores for movies and IMDb ratings for TV shows',
