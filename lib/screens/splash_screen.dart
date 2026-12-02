@@ -1,4 +1,4 @@
-import 'dart:io';
+import '../services/plix_device_helper.dart';
 import 'profiles_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../widgets/brand_logo.dart';
@@ -49,11 +49,11 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
   }
 
   Future<void> _checkSession() async {
-    // Brief splash delay for smooth visual transition
-    await Future.delayed(const Duration(milliseconds: 1400));
-    if (!mounted) return;
-
-    await ProfileService.instance.init();
+    // Brief splash delay concurrently with profile/prefs init
+    await Future.wait([
+      Future.delayed(const Duration(milliseconds: 1000)),
+      ProfileService.instance.init(),
+    ]);
     if (!mounted) return;
 
     if (ProfileService.instance.profiles.isEmpty) {
@@ -98,7 +98,62 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
     }
 
     try {
-      final isOffline = await _checkIfOffline();
+      final isOfflineFuture = _checkIfOffline();
+      final cachedPlex = (token != null && token.isNotEmpty)
+          ? await widget.serverService.getCachedPlexServers()
+          : <PlexServer>[];
+      final cachedServers = <PlexServer>[
+        ...cachedPlex,
+        ...jfServers,
+      ];
+      final savedActiveId = await widget.serverService.getActiveServerId();
+      final pinnedIds = await widget.serverService.getPinnedServerIds();
+      final favoriteIds = await widget.serverService.getFavoriteLibraryIds();
+      final hasFavorites = favoriteIds != null && favoriteIds.isNotEmpty;
+      final bool v160FavoritesPrompted = (prefs.getBool('plix_v160_favorites_prompted') ?? false) || hasFavorites;
+
+      PlexServer pickSelectedServer(List<PlexServer> list) {
+        if (list.isEmpty) {
+          return PlexServer(
+            name: 'Offline Server',
+            clientIdentifier: savedActiveId ?? 'offline',
+            accessToken: token ?? '',
+            owned: true,
+            connections: [],
+          );
+        }
+        if (savedActiveId != null) {
+          return list.firstWhere(
+            (s) => s.clientIdentifier == savedActiveId,
+            orElse: () => list.first,
+          );
+        }
+        if (pinnedIds.isNotEmpty) {
+          return list.firstWhere(
+            (s) => pinnedIds.contains(s.clientIdentifier),
+            orElse: () => list.first,
+          );
+        }
+        return list.first;
+      }
+
+      final isOffline = await isOfflineFuture;
+      if (!mounted) return;
+
+      if (isOffline) {
+        _navigateToHome(pickSelectedServer(cachedServers), isOffline: true);
+        return;
+      }
+
+      // Fast path: if servers are already cached and onboarding is complete,
+      // jump straight to HomeScreen without blocking on plex.tv or connection probes.
+      if (cachedServers.isNotEmpty && v160FavoritesPrompted) {
+        final selectedServer = pickSelectedServer(cachedServers);
+        await widget.serverService.setActiveServerId(selectedServer.clientIdentifier);
+        if (!mounted) return;
+        _navigateToHome(selectedServer, preloadedServers: cachedServers);
+        return;
+      }
 
       final servers = <PlexServer>[];
       if (token != null && token.isNotEmpty) {
@@ -109,56 +164,20 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
       }
       if (!mounted) return;
 
-      final savedActiveId = await widget.serverService.getActiveServerId();
-      final pinnedIds = await widget.serverService.getPinnedServerIds();
-
-      PlexServer selectedServer;
-      if (servers.isNotEmpty) {
-        if (savedActiveId != null) {
-          selectedServer = servers.firstWhere(
-            (s) => s.clientIdentifier == savedActiveId,
-            orElse: () => servers.first,
-          );
-        } else if (pinnedIds.isNotEmpty) {
-          selectedServer = servers.firstWhere(
-            (s) => pinnedIds.contains(s.clientIdentifier),
-            orElse: () => servers.first,
-          );
-        } else {
-          selectedServer = servers.first;
-        }
-      } else {
-        selectedServer = PlexServer(
-          name: 'Offline Server',
-          clientIdentifier: savedActiveId ?? 'offline',
-          accessToken: token ?? '',
-          owned: true,
-          connections: [],
-        );
-      }
-
-      if (isOffline) {
-        _navigateToHome(selectedServer, isOffline: true);
-        return;
-      }
-
       if (servers.isEmpty) {
         _navigateToAuthChooser();
         return;
       }
 
+      final selectedServer = pickSelectedServer(servers);
       await widget.serverService.setActiveServerId(selectedServer.clientIdentifier);
       await widget.serverService.testAndResolveBestConnection(selectedServer);
-
-      final favoriteIds = await widget.serverService.getFavoriteLibraryIds();
-      final hasFavorites = favoriteIds != null && favoriteIds.isNotEmpty;
-      final bool v160FavoritesPrompted = (prefs.getBool('plix_v160_favorites_prompted') ?? false) || hasFavorites;
 
       if (!v160FavoritesPrompted) {
         await prefs.setBool('plix_v160_favorites_prompted', true);
         _navigateToFavoriteLibraries(servers, selectedServer);
       } else {
-        _navigateToHome(selectedServer);
+        _navigateToHome(selectedServer, preloadedServers: servers);
       }
     } catch (_) {
       if (mounted) {
@@ -179,18 +198,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
     }
   }
 
-  Future<bool> _checkIfOffline() async {
-    if (Platform.environment.containsKey('FLUTTER_TEST')) {
-      return false;
-    }
-    try {
-      final res = await InternetAddress.lookup('example.com')
-          .timeout(const Duration(milliseconds: 1500));
-      return res.isEmpty || res[0].rawAddress.isEmpty;
-    } catch (_) {
-      return true;
-    }
-  }
+  Future<bool> _checkIfOffline() => PlixDeviceHelper.isDeviceOffline();
 
   void _navigateToProfiles() {
     Navigator.of(context).pushReplacement(
@@ -240,7 +248,11 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
     );
   }
 
-  void _navigateToHome(PlexServer server, {bool isOffline = false}) {
+  void _navigateToHome(
+    PlexServer server, {
+    bool isOffline = false,
+    List<PlexServer>? preloadedServers,
+  }) {
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
         builder: (_) => HomeScreen(
@@ -248,6 +260,7 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
           authService: widget.authService,
           serverService: widget.serverService,
           isOfflineInitial: isOffline,
+          preloadedServers: preloadedServers,
         ),
       ),
     );

@@ -391,86 +391,59 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
 
 
       final List<PlexMediaItem> aggregatedItems = [];
-
       final Set<String> seenGuidsOrKeys = {};
 
-      bool fetchedPlexWatchlist = false;
+      final jellyfinServers = targetServers.where((s) => s.isJellyfin).toList();
+      final plexServer = targetServers.cast<PlexServer?>().firstWhere(
+            (s) => s != null && !s.isJellyfin,
+            orElse: () => null,
+          );
 
+      final List<Future<void>> fetchTasks = [];
 
-
-      for (final server in targetServers) {
-
-        if (server.isJellyfin) {
-
+      if (plexServer != null) {
+        fetchTasks.add(() async {
           try {
-
-            if (server.activeConnectionUri == null || server.activeConnectionUri!.isEmpty) {
-
-              await widget.serverService?.testAndResolveBestConnection(server);
-
-            }
-
-            final jfItems = await PlexMediaService(server: server).getWatchlist(
-
-              userToken: userToken,
-
-              clientId: clientId,
-
-            );
-
-            for (final it in jfItems) {
-
+            final plexItems = await PlexMediaService(server: plexServer)
+                .getWatchlist(userToken: userToken, clientId: clientId)
+                .timeout(const Duration(seconds: 8));
+            for (final it in plexItems) {
               if (it.isEpisode || it.isSeason) continue;
-
-              final key = it.guid?.isNotEmpty == true ? it.guid! : '${server.clientIdentifier}_${it.ratingKey}';
-
+              final key = it.guid?.isNotEmpty == true ? it.guid! : it.ratingKey;
               if (seenGuidsOrKeys.add(key)) {
-
-                aggregatedItems.add(it.copyWith(server: server, serverId: server.clientIdentifier));
-
+                aggregatedItems.add(it.copyWith(server: plexServer, serverId: plexServer.clientIdentifier));
               }
-
             }
-
           } catch (_) {}
-
-        } else {
-
-          if (!fetchedPlexWatchlist) {
-
-            fetchedPlexWatchlist = true;
-
-            try {
-
-              final plexItems = await PlexMediaService(server: server).getWatchlist(
-
-                userToken: userToken,
-
-                clientId: clientId,
-
-              );
-
-              for (final it in plexItems) {
-
-                if (it.isEpisode || it.isSeason) continue;
-
-                final key = it.guid?.isNotEmpty == true ? it.guid! : it.ratingKey;
-
-                if (seenGuidsOrKeys.add(key)) {
-
-                  aggregatedItems.add(it.copyWith(server: server, serverId: server.clientIdentifier));
-
-                }
-
-              }
-
-            } catch (_) {}
-
-          }
-
-        }
-
+        }());
       }
+
+      for (final server in jellyfinServers) {
+        fetchTasks.add(() async {
+          try {
+            if (server.activeConnectionUri == null || server.activeConnectionUri!.isEmpty) {
+              await widget.serverService
+                  ?.testAndResolveBestConnection(server)
+                  .timeout(const Duration(seconds: 4));
+            }
+            if (server.activeConnectionUri == null || server.activeConnectionUri!.isEmpty) {
+              return;
+            }
+            final jfItems = await PlexMediaService(server: server)
+                .getWatchlist(userToken: userToken, clientId: clientId)
+                .timeout(const Duration(seconds: 6));
+            for (final it in jfItems) {
+              if (it.isEpisode || it.isSeason) continue;
+              final key = it.guid?.isNotEmpty == true ? it.guid! : '${server.clientIdentifier}_${it.ratingKey}';
+              if (seenGuidsOrKeys.add(key)) {
+                aggregatedItems.add(it.copyWith(server: server, serverId: server.clientIdentifier));
+              }
+            }
+          } catch (_) {}
+        }());
+      }
+
+      await Future.wait(fetchTasks);
 
 
 

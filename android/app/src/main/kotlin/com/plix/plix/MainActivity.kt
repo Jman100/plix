@@ -7,6 +7,7 @@ import android.view.SoundEffectConstants
 import androidx.media3.common.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.MediaFormat
 import android.provider.Settings
 import kotlin.math.roundToInt
 
@@ -107,6 +108,11 @@ class MainActivity: FlutterActivity() {
     private var screenOffPlaybackEnabled: Boolean? = null
     private var matchContentFrameRateEnabled: Boolean? = null
     private var lastAppliedDisplayModeFps: Float? = null
+    private var lastReportedStreamFps: Float? = null
+    private var lastFramePtsUs: Long = -1L
+    private val ptsFpsSamples = mutableListOf<Float>()
+    private var startupStallRecoveryAttempted: Boolean = false
+    private var startupStallCheckRunnable: Runnable? = null
 
     private fun isScreenOffPlaybackAllowed(): Boolean {
         if (screenOffPlaybackEnabled != null) {
@@ -1112,6 +1118,7 @@ class MainActivity: FlutterActivity() {
     private fun playMedia(url: String, headers: Map<String, String>?, positionMs: Long) {
         android.util.Log.i("MainActivity", "playMedia URL: $url")
         stopPlayback()
+        startupStallRecoveryAttempted = false
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             try {
@@ -1217,6 +1224,9 @@ class MainActivity: FlutterActivity() {
                                 "duration" to (if (duration < 0) 0L else duration)
                             ))
                         }
+                        if (isPlaying) {
+                            scheduleStartupStallCheck()
+                        }
                     } else if (playbackState == Player.STATE_ENDED) {
                         mainHandler.post {
                             nativePlayerChannel?.invokeMethod("onBufferingChanged", mapOf("isBuffering" to false))
@@ -1238,6 +1248,11 @@ class MainActivity: FlutterActivity() {
                     }
                     updateMediaSessionActive(isPlaying)
                     updatePipParams(isPlaying)
+                    if (isPlaying && playbackState == Player.STATE_READY) {
+                        scheduleStartupStallCheck()
+                    } else if (!isPlaying) {
+                        cancelStartupStallCheck()
+                    }
                 }
 
                 override fun onTracksChanged(tracks: Tracks) {
@@ -1290,6 +1305,50 @@ class MainActivity: FlutterActivity() {
             })
 
             setMediaSource(mediaSource)
+            setVideoFrameMetadataListener { presentationTimeUs, _, format, mediaFormat ->
+                var detectedFps = format.frameRate
+                if (detectedFps <= 0f) {
+                    val prevPts = lastFramePtsUs
+                    lastFramePtsUs = presentationTimeUs
+                    if (prevPts >= 0L && presentationTimeUs > prevPts) {
+                        val deltaUs = presentationTimeUs - prevPts
+                        val instantFps = 1_000_000.0f / deltaUs.toFloat()
+                        if (instantFps in 10f..144f) {
+                            ptsFpsSamples.add(instantFps)
+                            if (ptsFpsSamples.size >= 5) {
+                                val median = ptsFpsSamples.sorted()[ptsFpsSamples.size / 2]
+                                val standardRates = floatArrayOf(
+                                    23.976f, 24.0f, 25.0f, 29.97f, 30.0f,
+                                    48.0f, 50.0f, 59.94f, 60.0f, 119.88f, 120.0f
+                                )
+                                detectedFps = standardRates.firstOrNull {
+                                    kotlin.math.abs(it - median) < 0.15f
+                                } ?: median
+                                // Keep rolling window bounded if stream rate changes mid-playback
+                                if (ptsFpsSamples.size > 15) {
+                                    ptsFpsSamples.removeAt(0)
+                                }
+                            }
+                        }
+                    }
+                    if (detectedFps <= 0f && ptsFpsSamples.isEmpty() && mediaFormat != null && mediaFormat.containsKey(MediaFormat.KEY_FRAME_RATE)) {
+                        // Only use MediaFormat if we haven't started collecting PTS samples yet?
+                        // Wait until 5 PTS samples are collected so Amlogic's default 30Hz doesn't trigger a false switch.
+                    }
+                }
+                if (detectedFps > 0f) {
+                    val prevReported = lastReportedStreamFps
+                    if (prevReported == null || kotlin.math.abs(prevReported - detectedFps) >= 0.05f) {
+                        lastReportedStreamFps = detectedFps
+                        if (isMatchContentFrameRateEnabled()) {
+                            applyMatchContentFrameRate(detectedFps)
+                        }
+                        mainHandler.post {
+                            nativePlayerChannel?.invokeMethod("onVideoFrameRateChanged", mapOf("fps" to detectedFps.toDouble()))
+                        }
+                    }
+                }
+            }
             prepare()
             playbackParameters = androidx.media3.common.PlaybackParameters(currentPlaybackSpeed)
             applySubtitleSelection()
@@ -1351,6 +1410,14 @@ class MainActivity: FlutterActivity() {
                 }
                 if (sameResModes.isEmpty()) return@post
 
+                val preferDoubleRefresh = fps in 24.5f..31.0f
+                val doubleMatch = if (preferDoubleRefresh) {
+                    val target = fps * 2f
+                    sameResModes
+                        .filter { kotlin.math.abs(it.refreshRate - target) < 0.25f }
+                        .minByOrNull { kotlin.math.abs(it.refreshRate - target) }
+                } else null
+
                 val exactMatch = sameResModes
                     .filter { kotlin.math.abs(it.refreshRate - fps) < 0.15f }
                     .minByOrNull { kotlin.math.abs(it.refreshRate - fps) }
@@ -1364,7 +1431,7 @@ class MainActivity: FlutterActivity() {
                         .minByOrNull { kotlin.math.abs(it.refreshRate - target) }
                 }
 
-                val bestMode = exactMatch ?: nearMatch ?: multipleMatch ?: return@post
+                val bestMode = doubleMatch ?: exactMatch ?: nearMatch ?: multipleMatch ?: return@post
                 lastAppliedDisplayModeFps = fps
                 if (bestMode.modeId != currentMode.modeId) {
                     val attrs = window.attributes
@@ -1396,8 +1463,38 @@ class MainActivity: FlutterActivity() {
         }
     }
 
+    private fun scheduleStartupStallCheck() {
+        if (startupStallRecoveryAttempted || startupStallCheckRunnable != null) return
+        val player = exoPlayer ?: return
+        if (player.currentPosition > 50L) return
+        val check = Runnable {
+            startupStallCheckRunnable = null
+            val p = exoPlayer ?: return@Runnable
+            if (startupStallRecoveryAttempted) return@Runnable
+            if (p.playbackState == Player.STATE_READY && p.isPlaying && p.currentPosition <= 50L) {
+                startupStallRecoveryAttempted = true
+                android.util.Log.w(
+                    "PlixPlayback",
+                    "Startup stall detected at ${p.currentPosition}ms; nudging seek to 500ms"
+                )
+                p.seekTo(500L)
+            }
+        }
+        startupStallCheckRunnable = check
+        mainHandler.postDelayed(check, 3000L)
+    }
+
+    private fun cancelStartupStallCheck() {
+        startupStallCheckRunnable?.let { mainHandler.removeCallbacks(it) }
+        startupStallCheckRunnable = null
+    }
+
     private fun stopPlayback() {
+        cancelStartupStallCheck()
         stopPeriodicUpdates()
+        lastReportedStreamFps = null
+        lastFramePtsUs = -1L
+        ptsFpsSamples.clear()
         resetDisplayMode()
         updatePipParams(false)
         selectedAudioIndex = null

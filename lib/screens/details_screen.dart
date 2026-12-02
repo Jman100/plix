@@ -51,6 +51,7 @@ class _TvActionBtnSpec {
     required VoidCallback onDown,
     required VoidCallback onLeft,
     required VoidCallback? onRight,
+    required double? width,
   }) builder;
 
   _TvActionBtnSpec({required this.focusNode, required this.builder});
@@ -85,6 +86,9 @@ class DetailsScreen extends StatefulWidget {
 }
 
 class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserver {
+  // Toggleable layout experiment: TV episode thumbnail on right, details left-aligned.
+  static const bool _useRightThumbTvEpisodeLayout = true;
+
   final Object _screenToken = Object();
   late PlexMediaService _mediaService;
   late PlexMediaItem _item;
@@ -710,7 +714,9 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
         : (_item.bitrate != null && _item.bitrate! > 0 ? '${_item.bitrate} kbps' : 'Unknown');
     final resolution = _item.formattedResolution.isNotEmpty ? _item.formattedResolution : 'Unknown';
     final videoCodec = '${_item.videoCodec?.toUpperCase() ?? 'Unknown'}${_item.videoProfile != null ? ' (${_item.videoProfile})' : ''}';
-    final frameRate = _item.videoFrameRate ?? 'Unknown';
+    final frameRate = _item.formattedFrameRate.isNotEmpty
+        ? _item.formattedFrameRate
+        : (_item.videoFrameRate ?? 'Unknown');
     final hdrType = _item.isHdr
         ? (_item.hdrBadge.isNotEmpty ? _item.hdrBadge : (_item.hdrType?.toUpperCase() ?? 'HDR'))
         : 'SDR';
@@ -2161,7 +2167,7 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
     );
   }
 
-  Widget _buildTvTwoRowActionGrid() {
+  Widget _buildTvTwoRowActionGrid({bool singleFullWidthRow = false}) {
     final List<_TvActionBtnSpec> row1Specs = [];
     final List<_TvActionBtnSpec> row2Specs = [];
 
@@ -2177,18 +2183,20 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
 
     const double btnWidth = 145.0;
     const double btnFontSize = 12.0;
-    const EdgeInsets btnPadding = EdgeInsets.symmetric(horizontal: 10, vertical: 7);
+    final EdgeInsets btnPadding = singleFullWidthRow
+        ? const EdgeInsets.symmetric(horizontal: 14, vertical: 8)
+        : const EdgeInsets.symmetric(horizontal: 10, vertical: 7);
 
     // Row 1: Playback, Trailer, Series (episodes only), Watchlist
     if (_item.isInProgress) {
       final fnResume = getRow1Node(row1Specs.length);
       row1Specs.add(_TvActionBtnSpec(
         focusNode: fnResume,
-        builder: ({required onUp, required onDown, required onLeft, required onRight}) => PlixButton(
+        builder: ({required onUp, required onDown, required onLeft, required onRight, required width}) => PlixButton(
           autofocus: true,
           focusNode: fnResume,
           isPrimary: false,
-          width: btnWidth,
+          width: width,
           fontSize: btnFontSize,
           padding: btnPadding,
           icon: const Icon(Icons.play_arrow_rounded, size: 16),
@@ -2214,10 +2222,10 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
       final fnRestart = getRow1Node(row1Specs.length);
       row1Specs.add(_TvActionBtnSpec(
         focusNode: fnRestart,
-        builder: ({required onUp, required onDown, required onLeft, required onRight}) => PlixButton(
+        builder: ({required onUp, required onDown, required onLeft, required onRight, required width}) => PlixButton(
           focusNode: fnRestart,
           isPrimary: false,
-          width: btnWidth,
+          width: width,
           fontSize: btnFontSize,
           padding: btnPadding,
           icon: const Icon(Icons.replay_rounded, size: 16),
@@ -2233,11 +2241,11 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
       final fnPlay = getRow1Node(row1Specs.length);
       row1Specs.add(_TvActionBtnSpec(
         focusNode: fnPlay,
-        builder: ({required onUp, required onDown, required onLeft, required onRight}) => PlixButton(
+        builder: ({required onUp, required onDown, required onLeft, required onRight, required width}) => PlixButton(
           autofocus: true,
           focusNode: fnPlay,
           isPrimary: false,
-          width: btnWidth,
+          width: width,
           fontSize: btnFontSize,
           padding: btnPadding,
           icon: const Icon(Icons.play_arrow_rounded, size: 16),
@@ -2253,11 +2261,11 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
       final fnNotInLib = getRow1Node(row1Specs.length);
       row1Specs.add(_TvActionBtnSpec(
         focusNode: fnNotInLib,
-        builder: ({required onUp, required onDown, required onLeft, required onRight}) => PlixButton(
+        builder: ({required onUp, required onDown, required onLeft, required onRight, required width}) => PlixButton(
           autofocus: true,
           focusNode: fnNotInLib,
           isPrimary: false,
-          width: btnWidth,
+          width: width,
           fontSize: btnFontSize,
           padding: btnPadding,
           icon: _isLoadingDetails
@@ -2301,10 +2309,10 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
       final fnTrailer = getRow1Node(row1Specs.length);
       row1Specs.add(_TvActionBtnSpec(
         focusNode: fnTrailer,
-        builder: ({required onUp, required onDown, required onLeft, required onRight}) => PlixButton(
+        builder: ({required onUp, required onDown, required onLeft, required onRight, required width}) => PlixButton(
           focusNode: fnTrailer,
           isPrimary: false,
-          width: btnWidth,
+          width: width,
           fontSize: btnFontSize,
           padding: btnPadding,
           icon: const Icon(Icons.theaters_rounded, size: 16),
@@ -2324,10 +2332,10 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
       final fnSeries = getRow1Node(row1Specs.length);
       row1Specs.add(_TvActionBtnSpec(
         focusNode: fnSeries,
-        builder: ({required onUp, required onDown, required onLeft, required onRight}) => PlixButton(
+        builder: ({required onUp, required onDown, required onLeft, required onRight, required width}) => PlixButton(
           focusNode: fnSeries,
           isPrimary: false,
-          width: btnWidth,
+          width: width,
           fontSize: btnFontSize,
           padding: btnPadding,
           icon: const Icon(Icons.tv_rounded, size: 16),
@@ -2344,10 +2352,10 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
     final fnWatchlist = getRow1Node(row1Specs.length);
     row1Specs.add(_TvActionBtnSpec(
       focusNode: fnWatchlist,
-      builder: ({required onUp, required onDown, required onLeft, required onRight}) => PlixButton(
+      builder: ({required onUp, required onDown, required onLeft, required onRight, required width}) => PlixButton(
         focusNode: fnWatchlist,
         isPrimary: false,
-        width: btnWidth,
+        width: width,
         fontSize: btnFontSize,
         padding: btnPadding,
         icon: _isUpdatingWatchlist
@@ -2377,10 +2385,10 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
     final fnWatched = getRow2Node(row2Specs.length);
     row2Specs.add(_TvActionBtnSpec(
       focusNode: fnWatched,
-      builder: ({required onUp, required onDown, required onLeft, required onRight}) => PlixButton(
+      builder: ({required onUp, required onDown, required onLeft, required onRight, required width}) => PlixButton(
         focusNode: fnWatched,
         isPrimary: false,
-        width: btnWidth,
+        width: width,
         fontSize: btnFontSize,
         padding: btnPadding,
         icon: Icon(
@@ -2400,10 +2408,10 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
       final fnGetInfo = getRow2Node(row2Specs.length);
       row2Specs.add(_TvActionBtnSpec(
         focusNode: fnGetInfo,
-        builder: ({required onUp, required onDown, required onLeft, required onRight}) => PlixButton(
+        builder: ({required onUp, required onDown, required onLeft, required onRight, required width}) => PlixButton(
           focusNode: fnGetInfo,
           isPrimary: false,
-          width: btnWidth,
+          width: width,
           fontSize: btnFontSize,
           padding: btnPadding,
           icon: const Icon(Icons.info_outline_rounded, size: 16),
@@ -2420,10 +2428,10 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
     final fnReport = getRow2Node(row2Specs.length);
     row2Specs.add(_TvActionBtnSpec(
       focusNode: fnReport,
-      builder: ({required onUp, required onDown, required onLeft, required onRight}) => PlixButton(
+      builder: ({required onUp, required onDown, required onLeft, required onRight, required width}) => PlixButton(
         focusNode: fnReport,
         isPrimary: false,
-        width: btnWidth,
+        width: width,
         fontSize: btnFontSize,
         padding: btnPadding,
         icon: const Icon(Icons.report_problem_outlined, size: 16),
@@ -2436,16 +2444,16 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
       ),
     ));
 
-    if (_item.isMovie || _item.isEpisode) {
+    if (!PlixDeviceHelper.isTelevision && (_item.isMovie || _item.isEpisode)) {
       final fnDownload = getRow2Node(row2Specs.length);
       row2Specs.add(_TvActionBtnSpec(
         focusNode: fnDownload,
-        builder: ({required onUp, required onDown, required onLeft, required onRight}) => DownloadButton(
+        builder: ({required onUp, required onDown, required onLeft, required onRight, required width}) => DownloadButton(
           focusNode: fnDownload,
           item: _item,
           server: widget.server,
           mediaService: _mediaService,
-          width: btnWidth,
+          width: width,
           isWide: false,
           onUp: onUp,
           onDown: onDown,
@@ -2453,6 +2461,56 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
           onRight: onRight,
         ),
       ));
+    }
+
+    if (singleFullWidthRow) {
+      final allSpecs = [...row1Specs, ...row2Specs];
+      return KeyedSubtree(
+        key: _actionRowKey,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final int count = allSpecs.length;
+            const double maxButtonGap = 20.0;
+            final bool stretchToFullWidth = count >= 7;
+            return FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: ConstrainedBox(
+                constraints: stretchToFullWidth
+                    ? BoxConstraints(minWidth: constraints.maxWidth)
+                    : const BoxConstraints(),
+                child: Row(
+                  mainAxisSize: stretchToFullWidth ? MainAxisSize.max : MainAxisSize.min,
+                  mainAxisAlignment: stretchToFullWidth
+                      ? MainAxisAlignment.spaceBetween
+                      : MainAxisAlignment.start,
+                  children: [
+                    for (int i = 0; i < count; i++)
+                      Padding(
+                        padding: EdgeInsets.only(
+                          right: i < count - 1
+                              ? (stretchToFullWidth ? 8.0 : maxButtonGap)
+                              : 0.0,
+                        ),
+                        child: allSpecs[i].builder(
+                          onUp: () => _backButtonFocusNode.requestFocus(),
+                          onDown: _focusFirstCast,
+                          onLeft: i == 0
+                              ? () {}
+                              : () => allSpecs[i - 1].focusNode.requestFocus(),
+                          onRight: i < count - 1
+                              ? () => allSpecs[i + 1].focusNode.requestFocus()
+                              : () {},
+                          width: null,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            );
+          },
+        ),
+      );
     }
 
     final List<Widget> row1Widgets = [];
@@ -2475,6 +2533,7 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
           onDown: () => targetDownNode?.requestFocus(),
           onLeft: i == 0 ? () {} : () => targetLeftNode?.requestFocus(),
           onRight: targetRightNode != null ? () => targetRightNode.requestFocus() : () {},
+          width: btnWidth,
         ),
       );
     }
@@ -2499,6 +2558,7 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
           onDown: _focusFirstCast,
           onLeft: j == 0 ? () {} : () => targetLeftNode?.requestFocus(),
           onRight: targetRightNode != null ? () => targetRightNode.requestFocus() : () {},
+          width: btnWidth,
         ),
       );
     }
@@ -2519,6 +2579,117 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildMetadataBadges({bool singleRow = false}) {
+    final badgeChildren = <Widget>[
+      if (_item.formattedAirDate.isNotEmpty) _Badge(label: _item.formattedAirDate),
+      if (!_item.isShow && _item.duration != null && _item.duration! > 0)
+        _Badge(label: _item.formattedDuration),
+      if (_item.contentRating != null) _Badge(label: _item.contentRating!),
+      if (_item.formattedResolution.isNotEmpty)
+        _Badge(
+          label: _item.formattedResolution,
+          isHighlight: true,
+        ),
+      if (_item.isHdr)
+        _Badge(
+          label: _item.hdrBadge.isNotEmpty ? _item.hdrBadge : 'HDR10',
+          isHighlight: true,
+        ),
+      if (_item.videoCodec != null) _Badge(label: _item.videoCodec!.toUpperCase()),
+      if (_item.audioCodec != null) _Badge(label: _item.audioCodec!.toUpperCase()),
+      if (_item.formattedBitrate.isNotEmpty) _Badge(label: _item.formattedBitrate),
+      if (RatingsService.instance.showInDetails && _item.hasRatings)
+        Padding(
+          padding: const EdgeInsets.only(left: 4),
+          child: MediaRatingWidget(item: _item, fontSize: 12, iconSize: 15),
+        ),
+    ];
+
+    if (singleRow) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: FittedBox(
+          fit: BoxFit.scaleDown,
+          alignment: Alignment.centerLeft,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (int i = 0; i < badgeChildren.length; i++) ...[
+                if (i > 0) const SizedBox(width: 10),
+                badgeChildren[i],
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Wrap(
+      spacing: 10,
+      runSpacing: 6,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      children: badgeChildren,
+    );
+  }
+
+  Widget _buildOverviewSummaryText() {
+    return Text(
+      _item.summary.isNotEmpty ? _item.summary : 'No summary available.',
+      maxLines: 4,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(
+        color: PlixTheme.textSecondary,
+        fontSize: 14,
+        height: 1.4,
+      ),
+    );
+  }
+
+  /// Isolated TV episode layout: left-aligned show logo/title with thumbnail
+  /// top-aligned & centered on the right, followed by full-width single-row
+  /// metadata badges, full-width summary, and action buttons.
+  Widget _buildTvEpisodeRightThumbOverview({
+    required String posterUrl,
+    required double artworkWidth,
+    required double artworkHeight,
+    required int artworkDecodeWidth,
+    required int artworkDecodeHeight,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              flex: 6,
+              child: _buildDetailTitleWidget(isCompact: false),
+            ),
+            const SizedBox(width: 24),
+            Expanded(
+              flex: 4,
+              child: Center(
+                child: _buildArtwork(
+                  posterUrl: posterUrl,
+                  width: artworkWidth,
+                  height: artworkHeight,
+                  decodeWidth: artworkDecodeWidth,
+                  decodeHeight: artworkDecodeHeight,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 12),
+        _buildMetadataBadges(singleRow: true),
+        const SizedBox(height: 16),
+        _buildOverviewSummaryText(),
+        const SizedBox(height: 24),
+        _buildTvTwoRowActionGrid(singleFullWidthRow: true),
+      ],
     );
   }
 
@@ -2720,6 +2891,14 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
                             artworkDecodeWidth,
                             artworkDecodeHeight,
                           )
+                        else if (_useRightThumbTvEpisodeLayout && isTv && _item.isEpisode)
+                          _buildTvEpisodeRightThumbOverview(
+                            posterUrl: posterUrl,
+                            artworkWidth: artworkWidth,
+                            artworkHeight: artworkHeight,
+                            artworkDecodeWidth: artworkDecodeWidth,
+                            artworkDecodeHeight: artworkDecodeHeight,
+                          )
                         else
                           Row(
                             crossAxisAlignment: CrossAxisAlignment.start,
@@ -2759,49 +2938,12 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
                                     const SizedBox(height: 12),
 
                                     // Metadata Badges (Year/Air Date, Duration, Rating, Video Res, HDR, Audio, Bitrate)
-                                    Wrap(
-                                      spacing: 10,
-                                      runSpacing: 6,
-                                      crossAxisAlignment: WrapCrossAlignment.center,
-                                      children: [
-                                        if (_item.formattedAirDate.isNotEmpty) _Badge(label: _item.formattedAirDate),
-                                        if (!_item.isShow && _item.duration != null && _item.duration! > 0)
-                                          _Badge(label: _item.formattedDuration),
-                                        if (_item.contentRating != null) _Badge(label: _item.contentRating!),
-                                        if (_item.formattedResolution.isNotEmpty)
-                                          _Badge(
-                                            label: _item.formattedResolution,
-                                            isHighlight: true,
-                                          ),
-                                        if (_item.isHdr)
-                                          _Badge(
-                                            label: _item.hdrBadge.isNotEmpty ? _item.hdrBadge : 'HDR10',
-                                            isHighlight: true,
-                                          ),
-                                        if (_item.videoCodec != null) _Badge(label: _item.videoCodec!.toUpperCase()),
-                                        if (_item.audioCodec != null) _Badge(label: _item.audioCodec!.toUpperCase()),
-                                        if (_item.formattedBitrate.isNotEmpty) _Badge(label: _item.formattedBitrate),
-                                        if (RatingsService.instance.showInDetails && _item.hasRatings)
-                                          Padding(
-                                            padding: const EdgeInsets.only(left: 4),
-                                            child: MediaRatingWidget(item: _item, fontSize: 12, iconSize: 15),
-                                          ),
-                                      ],
-                                    ),
+                                    _buildMetadataBadges(),
 
                                     const SizedBox(height: 16),
 
                                     // Summary / Overview
-                                    Text(
-                                      _item.summary.isNotEmpty ? _item.summary : 'No summary available.',
-                                      maxLines: 4,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: PlixTheme.textSecondary,
-                                        fontSize: 14,
-                                        height: 1.4,
-                                      ),
-                                    ),
+                                    _buildOverviewSummaryText(),
 
                                     const SizedBox(height: 24),
 
@@ -3514,7 +3656,6 @@ class _EpisodeTileState extends State<_EpisodeTile> {
     super.dispose();
   }
 
-
   @override
   Widget build(BuildContext context) {
     return ListenableBuilder(
@@ -3956,7 +4097,6 @@ class _Badge extends StatelessWidget {
     required this.label,
     this.isHighlight = false,
   });
-
 
   @override
   Widget build(BuildContext context) {

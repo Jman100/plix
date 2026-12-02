@@ -122,7 +122,7 @@ class PlexServerService {
         final response = await http.get(
           url,
           headers: authService.getHeaders(clientId, token: authToken),
-        );
+        ).timeout(const Duration(seconds: 5));
 
         if (response.statusCode == 200) {
           final List<dynamic> jsonList = jsonDecode(response.body) as List<dynamic>;
@@ -223,8 +223,7 @@ class PlexServerService {
         return working;
       }
 
-      if (candidates.isNotEmpty) {
-        // Fall back to candidate URI rather than clearing to null, so transient latency does not mark server offline
+      if (fallbackToFirstCandidate && candidates.isNotEmpty) {
         server.activeConnectionUri = candidates.first;
         return server.activeConnectionUri;
       }
@@ -387,6 +386,7 @@ class PlexServerService {
   }
 
   Future<void> cacheServerLibraries(String serverId, List<PlexLibrary> libraries) async {
+    if (libraries.isEmpty) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       final jsonList = libraries.map((lib) => jsonEncode(lib.toJson())).toList();

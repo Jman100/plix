@@ -167,4 +167,36 @@ class PlixDeviceHelper {
       } catch (_) {}
     }
   }
+
+  /// Returns true only if the device has no active network/internet connectivity.
+  /// Checks multiple reliable hosts in parallel so a single blocked/failing domain
+  /// (e.g. example.com on a custom DNS) does not falsely report offline, and treats
+  /// active non-loopback network interfaces as online when local servers may be used.
+  static Future<bool> isDeviceOffline() async {
+    if (Platform.environment.containsKey('FLUTTER_TEST')) {
+      return false;
+    }
+    try {
+      final results = await Future.wait([
+        InternetAddress.lookup('plex.tv')
+            .timeout(const Duration(milliseconds: 1500))
+            .catchError((_) => <InternetAddress>[]),
+        InternetAddress.lookup('dns.google')
+            .timeout(const Duration(milliseconds: 1500))
+            .catchError((_) => <InternetAddress>[]),
+        InternetAddress.lookup('one.one.one.one')
+            .timeout(const Duration(milliseconds: 1500))
+            .catchError((_) => <InternetAddress>[]),
+      ]);
+      for (final res in results) {
+        if (res.isNotEmpty && res.first.rawAddress.isNotEmpty) {
+          return false;
+        }
+      }
+      final interfaces = await NetworkInterface.list(includeLoopback: false);
+      return interfaces.every((iface) => iface.addresses.isEmpty);
+    } catch (_) {
+      return true;
+    }
+  }
 }

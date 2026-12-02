@@ -1256,6 +1256,13 @@ class PlexMediaItem {
                   }
                   dovTitle ??= stMap['DOVITitle'] as String? ?? stMap['doviTitle'] as String?;
                   vScan ??= stMap['scanType']?.toString() ?? stMap['videoScanType']?.toString();
+                  final stFrameRate = stMap['frameRate']?.toString().trim();
+                  if (stFrameRate != null && stFrameRate.isNotEmpty) {
+                    final parsed = double.tryParse(stFrameRate);
+                    if (parsed != null && parsed > 0) {
+                      vFrameRate = stFrameRate;
+                    }
+                  }
                   vFrameRate ??= stMap['videoFrameRate']?.toString();
                   vDispTitle ??= stMap['displayTitle'] as String?;
                   vExtDispTitle ??= stMap['extendedDisplayTitle'] as String?;

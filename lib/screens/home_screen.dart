@@ -49,6 +49,7 @@ class HomeScreen extends StatefulWidget {
   final PlexAuthService authService;
   final PlexServerService serverService;
   final bool isOfflineInitial;
+  final List<PlexServer>? preloadedServers;
 
   const HomeScreen({
     super.key,
@@ -56,6 +57,7 @@ class HomeScreen extends StatefulWidget {
     required this.authService,
     required this.serverService,
     this.isOfflineInitial = false,
+    this.preloadedServers,
   });
 
   static void clearMemoryCaches() {
@@ -81,10 +83,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<PlexServer> _activeServers = [];
   bool get isMultiServer {
     final activeServerCount = _libraries.map((l) => l.serverId).where((s) => s != null && s.isNotEmpty).toSet().length;
-    if (activeServerCount > 0) {
-      return activeServerCount > 1;
-    }
-    return _allServers.length > 1 || _activeServers.length > 1;
+    return activeServerCount > 1 || _activeServers.length > 1;
   }
   List<PlexLibrary> _libraries = [];
   List<PlexMediaItem> _continueWatching = [];
@@ -93,6 +92,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   PlexMediaItem? _heroItem;
   bool _isLoading = true;
   bool _isOffline = false;
+  bool _hasUsedPreloadedServers = false;
   String? _errorMessage;
 
   final ScrollController _scrollController = ScrollController();
@@ -683,14 +683,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
-  Future<bool> _checkIfOffline() async {
-    try {
-      final res = await InternetAddress.lookup('example.com').timeout(const Duration(milliseconds: 1500));
-      return res.isEmpty || res[0].rawAddress.isEmpty;
-    } catch (_) {
-      return true;
-    }
-  }
+  Future<bool> _checkIfOffline() => PlixDeviceHelper.isDeviceOffline();
 
   Future<void> _initData() async {
     ThemeMusicService.instance.stopImmediate();
@@ -702,21 +695,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
 
     try {
-      final isOffline = await _checkIfOffline();
-      if (isOffline) {
-        if (mounted) {
-          setState(() {
-            _isLoading = false;
-            _isOffline = true;
-            _errorMessage = 'You are offline';
-          });
+      final usePreloaded = !_hasUsedPreloadedServers &&
+          widget.preloadedServers != null &&
+          widget.preloadedServers!.isNotEmpty;
+      if (!usePreloaded) {
+        final isOffline = await _checkIfOffline();
+        if (isOffline) {
+          if (mounted) {
+            setState(() {
+              _isLoading = false;
+              _isOffline = true;
+              _errorMessage = 'You are offline';
+            });
+          }
+          return;
         }
-        return;
       }
 
       _clientId = await widget.authService.getClientIdentifier();
       final token = await widget.authService.getSavedToken() ?? '';
-      final servers = await widget.serverService.fetchServers(token);
+      final List<PlexServer> servers;
+      if (usePreloaded) {
+        _hasUsedPreloadedServers = true;
+        servers = List<PlexServer>.from(widget.preloadedServers!);
+        // Refresh server list & cache in background without blocking initial Home load
+        widget.serverService.fetchServers(token).catchError((_) => <PlexServer>[]);
+      } else {
+        servers = await widget.serverService.fetchServers(token);
+      }
       _allServers = servers;
       _checkRequestsAvailability();
 
@@ -732,28 +738,27 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
       }
 
-      // Include all servers with favorited libraries, plus any saved Jellyfin servers, and current server
-      final activeServers = servers.where((s) {
-        if (relevantServerIds.isEmpty) return true;
-        return relevantServerIds.contains(s.clientIdentifier) ||
-            s.isJellyfin ||
-            s.clientIdentifier == widget.server.clientIdentifier;
-      }).toList();
-
-      // Resolve connection tests for active servers concurrently
-      await Future.wait(activeServers.map((s) async {
-        try {
-          await widget.serverService.testAndResolveBestConnection(s);
-        } catch (_) {}
-      }));
-      _activeServers = activeServers;
-
-      // Keep Jellyfin sessions alive
-      for (final s in activeServers) {
-        if (s.isJellyfin && (s.activeConnectionUri?.isNotEmpty ?? false)) {
-          PlexMediaService(server: s).sendSessionPing().catchError((_) {});
+      // Only block Home loading on servers that actually have favorited libraries
+      List<PlexServer> activeServers = relevantServerIds.isEmpty
+          ? List<PlexServer>.from(servers)
+          : servers.where((s) => relevantServerIds.contains(s.clientIdentifier)).toList();
+      if (activeServers.isEmpty) {
+        activeServers = servers
+            .where((s) => s.clientIdentifier == widget.server.clientIdentifier || s.isJellyfin)
+            .toList();
+        if (activeServers.isEmpty) {
+          activeServers = List<PlexServer>.from(servers);
         }
       }
+
+      // Resolve connections for non-favorited servers in the background without blocking Home
+      final activeIds = activeServers.map((s) => s.clientIdentifier).toSet();
+      for (final s in servers) {
+        if (!activeIds.contains(s.clientIdentifier)) {
+          widget.serverService.testAndResolveBestConnection(s).catchError((_) => null);
+        }
+      }
+      _activeServers = activeServers;
 
       final activeProfileId = ProfileService.instance.activeProfile?.id;
       if (_cachedForProfileId != activeProfileId) {
@@ -784,42 +789,183 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
       }
 
-      // Gather libraries across active servers concurrently (8s timeout with cache fallback)
-      final allLibrariesLists = await Future.wait(activeServers.map((server) async {
-        final isOnline = server.activeConnectionUri != null && server.activeConnectionUri!.isNotEmpty;
-        if (isOnline) {
+      final prefs = await SharedPreferences.getInstance();
+      final savedOrder = prefs.getStringList('plix_multi_server_library_order');
+      final Map<String, int>? orderMap = (savedOrder != null && savedOrder.isNotEmpty)
+          ? {for (int i = 0; i < savedOrder.length; i++) savedOrder[i]: i}
+          : null;
+
+      void sortLibraries(List<PlexLibrary> libs) {
+        libs.sort((a, b) {
+          if (orderMap != null) {
+            final aOrder = orderMap[a.compositeId] ?? 999999;
+            final bOrder = orderMap[b.compositeId] ?? 999999;
+            if (aOrder != bOrder) return aOrder.compareTo(bOrder);
+          }
+          final sA = (a.serverName ?? '').toLowerCase();
+          final sB = (b.serverName ?? '').toLowerCase();
+          final cmp = sA.compareTo(sB);
+          if (cmp != 0) return cmp;
+          return a.title.toLowerCase().compareTo(b.title.toLowerCase());
+        });
+      }
+
+      final sw = Stopwatch()..start();
+      final List<PlexLibrary> allLibraries = [];
+      final List<PlexLibrary> allUserLibraries = [];
+      final List<PlexMediaItem> collectedCw = [];
+      bool cwUpdatedOnce = false;
+
+      // Process each favorited server independently so a slow/offline server
+      // never blocks fast LAN servers from rendering Home content immediately.
+      await Future.wait(activeServers.map((server) async {
+        try {
+          await widget.serverService.testAndResolveBestConnection(server);
+        } catch (_) {}
+        bool serverOnline = server.activeConnectionUri != null && server.activeConnectionUri!.isNotEmpty;
+        if (serverOnline && server.isJellyfin) {
+          PlexMediaService(server: server).sendSessionPing().catchError((_) {});
+        }
+        List<PlexLibrary> libs;
+        if (serverOnline) {
           try {
-            final libs = await PlexMediaService(server: server).getLibraries().timeout(const Duration(seconds: 8));
-            await widget.serverService.cacheServerLibraries(server.clientIdentifier, libs);
-            return libs;
+            libs = await PlexMediaService(server: server).getLibraries().timeout(const Duration(seconds: 8));
+            if (libs.isNotEmpty) {
+              await widget.serverService.cacheServerLibraries(server.clientIdentifier, libs);
+            } else {
+              final cached = await widget.serverService.getCachedServerLibraries(server.clientIdentifier, server);
+              if (cached.isNotEmpty) {
+                libs = cached;
+                serverOnline = false;
+              }
+            }
           } catch (_) {
-            return await widget.serverService.getCachedServerLibraries(server.clientIdentifier, server);
+            serverOnline = false;
+            libs = await widget.serverService.getCachedServerLibraries(server.clientIdentifier, server);
           }
         } else {
-          return await widget.serverService.getCachedServerLibraries(server.clientIdentifier, server);
+          libs = await widget.serverService.getCachedServerLibraries(server.clientIdentifier, server);
         }
+        debugPrint('[HomeTiming] ${server.name} resolve+libs: ${sw.elapsedMilliseconds}ms (online=$serverOnline, libs=${libs.length})');
+
+        final taggedLibs = libs.map((l) => l.copyWith(server: server, isServerOnline: serverOnline)).toList();
+        allLibraries.addAll(taggedLibs);
+
+        List<PlexLibrary> serverUserLibs;
+        if (favoriteIds != null && favoriteIds.isNotEmpty) {
+          serverUserLibs = taggedLibs.where((l) {
+            return favoriteIds.contains(l.compositeId) ||
+                favoriteIds.contains('${l.serverId}_${l.key}') ||
+                favoriteIds.contains('${l.serverId}:${l.key}');
+          }).toList();
+          // If this favorited server is offline and had no cached library entries yet,
+          // synthesize offline placeholder entries from favoriteIds so it still appears in the nav.
+          if (serverUserLibs.isEmpty && !serverOnline) {
+            for (final fav in favoriteIds) {
+              String? favServerId;
+              String? favKey;
+              if (fav.contains(':')) {
+                final parts = fav.split(':');
+                favServerId = parts.first;
+                favKey = parts.sublist(1).join(':');
+              } else if (fav.contains('_')) {
+                final parts = fav.split('_');
+                favServerId = parts.first;
+                favKey = parts.sublist(1).join('_');
+              }
+              if (favServerId == server.clientIdentifier && favKey != null && favKey.isNotEmpty) {
+                serverUserLibs.add(PlexLibrary(
+                  key: favKey,
+                  title: server.name,
+                  type: 'movie',
+                  serverId: server.clientIdentifier,
+                  serverName: server.name,
+                  isJellyfin: server.isJellyfin,
+                  server: server,
+                  isServerOnline: false,
+                ));
+              }
+            }
+          }
+        } else {
+          serverUserLibs = taggedLibs;
+        }
+        allUserLibraries.addAll(serverUserLibs);
+        if (serverUserLibs.isNotEmpty) {
+          sortLibraries(allUserLibraries);
+          _libraries = List.from(allUserLibraries);
+        }
+
+        if (!serverOnline || serverUserLibs.isEmpty) return;
+
+        final serverLibKeys = serverUserLibs.map((l) => l.key).toList();
+        final cwTask = PlexMediaService(server: server)
+            .getContinueWatching(libraryKeys: serverLibKeys)
+            .timeout(const Duration(seconds: 8))
+            .then((items) {
+          if (!GuestModeService.instance.isGuestMode && items.isNotEmpty) {
+            collectedCw.addAll(items);
+            final filtered = collectedCw.where(_isItemInFavoritedLibraries).toList();
+            _sortContinueWatching(filtered);
+            _continueWatching = filtered;
+            _cachedContinueWatching = List.from(filtered);
+            if (_continueWatching.isNotEmpty) {
+              _heroItem = _continueWatching.first;
+              if (_heroItem!.ratingKey.isNotEmpty) {
+                _fetchHeroFullMetadata(_heroItem!);
+              }
+            }
+          } else if (GuestModeService.instance.isGuestMode) {
+            _continueWatching = List.from(GuestModeService.instance.continueWatching);
+          }
+          cwUpdatedOnce = true;
+          if (mounted && (_continueWatching.isNotEmpty || _recentlyAddedByLibrary.isNotEmpty)) {
+            final wasLoading = _isLoading;
+            setState(() {
+              _isLoading = false;
+            });
+            _precacheAllHomeLogos();
+            if (wasLoading) {
+              _focusFirstHomeItemIfIdle();
+            }
+          }
+        }).catchError((_) {});
+
+        final recentTasks = Future.wait(serverUserLibs.map((lib) async {
+          try {
+            final items = await PlexMediaService(server: server)
+                .getRecentlyAdded(lib.key, limit: 15, libraryType: lib.type)
+                .timeout(const Duration(seconds: 8));
+            if (items.isNotEmpty) {
+              _recentlyAddedByLibrary[lib.compositeId] = items.take(15).toList();
+              _cachedRecentlyAdded[lib.compositeId] = items.take(15).toList();
+              if (mounted) {
+                final wasLoading = _isLoading;
+                setState(() {
+                  _heroItem ??= items.first;
+                  _isLoading = false;
+                });
+                _precacheAllHomeLogos();
+                if (wasLoading) {
+                  _focusFirstHomeItemIfIdle();
+                }
+              }
+            }
+          } catch (_) {}
+        }));
+
+        await Future.wait([cwTask, recentTasks]);
       }));
+      debugPrint('[HomeTiming] all activeServers done: ${sw.elapsedMilliseconds}ms');
 
-      final List<PlexLibrary> allLibraries = [];
-      for (final list in allLibrariesLists) {
-        allLibraries.addAll(list);
+      List<PlexLibrary> userLibraries = allUserLibraries;
+      if (userLibraries.isEmpty && allLibraries.isNotEmpty) {
+        userLibraries = List.from(allLibraries);
       }
+      sortLibraries(userLibraries);
+      _libraries = userLibraries;
 
-      List<PlexLibrary> userLibraries;
-      if (favoriteIds != null && favoriteIds.isNotEmpty) {
-        userLibraries = allLibraries.where((l) {
-          return favoriteIds.contains(l.compositeId) ||
-              favoriteIds.contains('${l.serverId}_${l.key}') ||
-              favoriteIds.contains('${l.serverId}:${l.key}');
-        }).toList();
-        if (userLibraries.isEmpty && allLibraries.isNotEmpty) {
-          userLibraries = allLibraries;
-        }
-      } else {
-        userLibraries = allLibraries;
-      }
-
-      // If all favorited libraries are offline, show "All your connected servers are offline" error
+      // If all favorited libraries are offline, show "All your libraries are offline"
       if (userLibraries.isNotEmpty && userLibraries.every((l) => !l.isServerOnline)) {
         if (mounted) {
           setState(() {
@@ -832,100 +978,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return;
       }
 
-      // Apply saved library custom order
-      final prefs = await SharedPreferences.getInstance();
-      final savedOrder = prefs.getStringList('plix_multi_server_library_order');
-      if (savedOrder != null && savedOrder.isNotEmpty) {
-        final Map<String, int> orderMap = {
-          for (int i = 0; i < savedOrder.length; i++) savedOrder[i]: i,
-        };
-        userLibraries.sort((a, b) {
-          final aOrder = orderMap[a.compositeId] ?? 999999;
-          final bOrder = orderMap[b.compositeId] ?? 999999;
-          if (aOrder != bOrder) return aOrder.compareTo(bOrder);
-          final sA = (a.serverName ?? '').toLowerCase();
-          final sB = (b.serverName ?? '').toLowerCase();
-          final cmp = sA.compareTo(sB);
-          if (cmp != 0) return cmp;
-          return a.title.toLowerCase().compareTo(b.title.toLowerCase());
-        });
-      } else {
-        userLibraries.sort((a, b) {
-          final sA = (a.serverName ?? '').toLowerCase();
-          final sB = (b.serverName ?? '').toLowerCase();
-          final cmp = sA.compareTo(sB);
-          if (cmp != 0) return cmp;
-          return a.title.toLowerCase().compareTo(b.title.toLowerCase());
-        });
-      }
-
-      final serverMap = {for (final s in servers) s.clientIdentifier: s};
-      _libraries = userLibraries.map((l) {
-        final s = l.server ?? serverMap[l.serverId];
-        final isOnline = s != null && s.activeConnectionUri != null && s.activeConnectionUri!.isNotEmpty;
-        return l.copyWith(server: s, isServerOnline: isOnline);
-      }).toList();
-
-      final onlineServers = activeServers.where((s) => s.activeConnectionUri != null && s.activeConnectionUri!.isNotEmpty).toList();
-      final onlineLibs = userLibraries.where((l) {
-        final s = l.server ?? serverMap[l.serverId];
-        return s != null && s.activeConnectionUri != null && s.activeConnectionUri!.isNotEmpty;
-      }).map((l) {
-        final s = l.server ?? serverMap[l.serverId]!;
-        return l.copyWith(server: s, isServerOnline: true);
-      }).toList();
-
-      // Gather Continue Watching only from servers that have favorited libraries
-      final cwServers = onlineServers.where((s) {
-        return _libraries.any((lib) => lib.serverId == s.clientIdentifier);
-      }).toList();
-      final targetCwServers = cwServers.isNotEmpty ? cwServers : onlineServers;
-
-      final cwFuture = Future.wait(targetCwServers.map((s) async {
-        try {
-          final serverLibKeys = _libraries
-              .where((l) => l.serverId == s.clientIdentifier)
-              .map((l) => l.key)
-              .toList();
-          return await PlexMediaService(server: s)
-              .getContinueWatching(libraryKeys: serverLibKeys)
-              .timeout(const Duration(seconds: 8));
-        } catch (_) {
-          return <PlexMediaItem>[];
-        }
-      }));
-
-      final recentFuture = Future.wait(onlineLibs.map((lib) async {
-        try {
-          final items = await PlexMediaService(server: lib.server!)
-              .getRecentlyAdded(lib.key, limit: 15, libraryType: lib.type)
-              .timeout(const Duration(seconds: 8));
-          if (items.isNotEmpty) {
-            _recentlyAddedByLibrary[lib.compositeId] = items.take(15).toList();
-            _cachedRecentlyAdded[lib.compositeId] = items.take(15).toList();
-            if (mounted) {
-              setState(() {
-                _heroItem ??= items.first;
-              });
-              _precacheAllHomeLogos();
-            }
-          }
-        } catch (_) {}
-      }));
-
-      final results = await Future.wait([cwFuture, recentFuture]);
-      if (GuestModeService.instance.isGuestMode) {
+      if (!cwUpdatedOnce && GuestModeService.instance.isGuestMode) {
         _continueWatching = List.from(GuestModeService.instance.continueWatching);
-      } else {
-        final cwLists = results[0] as List<List<PlexMediaItem>>;
-        final continueWatching = <PlexMediaItem>[];
-        for (final list in cwLists) {
-          continueWatching.addAll(list);
-        }
-        final filteredContinueWatching = continueWatching.where(_isItemInFavoritedLibraries).toList();
-        _sortContinueWatching(filteredContinueWatching);
-        _continueWatching = filteredContinueWatching;
-        _cachedContinueWatching = List.from(filteredContinueWatching);
       }
       _precacheAllHomeLogos();
 
@@ -980,30 +1034,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         });
 
         _startMobileHeroTimer();
-
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (_isUpdateDialogOpen || _isWelcomeTourOpen || ModalRoute.of(context)?.isCurrent != true) return;
-          if (PlixDeviceHelper.isPhone(context)) return;
-          if (!mounted) return;
-          final currentFocus = FocusScope.of(context).focusedChild;
-          final hasActiveFocus = currentFocus != null &&
-              currentFocus != FocusScope.of(context) &&
-              currentFocus.hasFocus;
-          if (hasActiveFocus) return;
-
-          if (_continueWatching.isNotEmpty) {
-            if (_rowSectionKeys['continue_watching']?.currentState != null) {
-              _rowSectionKeys['continue_watching']!.currentState!.focusAt(0);
-            } else if (_firstContinueWatchingFocusNode.canRequestFocus) {
-              _firstContinueWatchingFocusNode.requestFocus();
-            }
-          } else {
-            final rowIds = _activeRowIds;
-            if (rowIds.isNotEmpty) {
-              _rowSectionKeys[rowIds.first]?.currentState?.focusAt(0);
-            }
-          }
-        });
+        _focusFirstHomeItemIfIdle();
       }
     } catch (e) {
       if (mounted) {
@@ -1020,6 +1051,32 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         });
       }
     }
+  }
+
+  void _focusFirstHomeItemIfIdle() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_isUpdateDialogOpen || _isWelcomeTourOpen || ModalRoute.of(context)?.isCurrent != true) return;
+      if (PlixDeviceHelper.isPhone(context)) return;
+      if (!mounted) return;
+      final currentFocus = FocusScope.of(context).focusedChild;
+      final hasActiveFocus = currentFocus != null &&
+          currentFocus != FocusScope.of(context) &&
+          currentFocus.hasFocus;
+      if (hasActiveFocus) return;
+
+      if (_continueWatching.isNotEmpty) {
+        if (_rowSectionKeys['continue_watching']?.currentState != null) {
+          _rowSectionKeys['continue_watching']!.currentState!.focusAt(0);
+        } else if (_firstContinueWatchingFocusNode.canRequestFocus) {
+          _firstContinueWatchingFocusNode.requestFocus();
+        }
+      } else {
+        final rowIds = _activeRowIds;
+        if (rowIds.isNotEmpty) {
+          _rowSectionKeys[rowIds.first]?.currentState?.focusAt(0);
+        }
+      }
+    });
   }
 
   Future<void> _saveLibraryOrder(List<PlexLibrary> reordered) async {
@@ -1384,7 +1441,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
             // User has NOT moved cursor: keep cursor on the item just watched
             if (watchedItem != null) {
-              int targetIndex = filteredCw.indexWhere((it) => it.ratingKey == watchedItem.ratingKey);
+              final int exactIndex = filteredCw.indexWhere((it) => it.ratingKey == watchedItem.ratingKey);
+              final bool itemWasRemoved = exactIndex == -1;
+              int targetIndex = exactIndex;
               if (targetIndex == -1 && watchedItem.grandparentRatingKey != null && watchedItem.grandparentRatingKey!.isNotEmpty) {
                 targetIndex = filteredCw.indexWhere((it) =>
                     it.grandparentRatingKey == watchedItem.grandparentRatingKey ||
@@ -1402,7 +1461,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   final cwState = _rowSectionKeys['continue_watching']?.currentState;
                   if (cwState != null) {
                     cwState.focusAt(targetIndex);
-                    cwState.scrollToIndex(targetIndex);
+                    if (itemWasRemoved) {
+                      cwState.scrollToIndex(targetIndex);
+                    }
                   } else if (targetIndex == 0 && _firstContinueWatchingFocusNode.canRequestFocus) {
                     _firstContinueWatchingFocusNode.requestFocus();
                   }

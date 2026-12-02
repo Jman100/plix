@@ -1,6 +1,6 @@
 {
-    "version": "1.11.4",
-    "versionCode": 63,
+    "version": "1.11.5",
+    "versionCode": 64,
     "apkUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_android.apk",
     "apkSha256": "d3b097df4bd0ac92e0044675b55926481fb48b22d639cbe167e49ca2aa44c814",
     "windowsUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_windows.exe",
@@ -12,6 +12,6 @@
     "linuxArchSha256": "5900d95dc0e565faca2f186ec5b7b64a7dbfbe25adb5e4c380357b31c4b0c400",
     "linuxTarballUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_linux_portable.tar.gz",
     "linuxTarballSha256": "c8e07f79eb593d354f39513d6dbbcb54c6ebf4ec0b4dce874a1e4844fdc26180",
-    "releaseNotes": "- Match Content Frame Rate (Android / Android TV): Added a Playback Settings toggle to switch the display refresh rate to match the playing video when supported and restore the default mode on stop.\n- Playback Overlay Frame Rate Badge: Added a live video frame rate badge (`fps`) to the top playback overlay directly to the right of the bitrate badge.\n- Requests Movie Detail Enhancements: Added a Top-Billed Cast row under the movie description (with TV-optimized sizing and portrait scrolling), placed the director alongside the release date, and added separate HD and 4K Go to Movie buttons when available in multiple libraries on the same server.\n- Offline Library Auto-Recheck & Empty State: Automatically rechecks offline favorite libraries during Home refreshes and displays an offline message with a Retry button when all libraries are offline.\n- Accurate HDR Badges: Fixed HDR detection so streams only show an HDR label when actual HDR metadata is present.\n- App Version Bump: v1.11.4 (versionCode 63)",
-    "releaseDate": "2026-11-28"
+    "releaseNotes": "- TV Episode Detail Layout: Moved the episode thumbnail to the right aligned with the show logo, placed metadata badges on a single row, expanded the description to full width, and sized action buttons naturally across the row with a 20px max gap for 6 or fewer buttons.\n- Faster Cold-Start & Progressive Home Loading: Added a 1s Splash branding display with parallel initialization, cached-server fast launch, favorited-server-only initial blocking, and per-server progressive row rendering.\n- Continue Watching & Initial TV Focus Fixes: Automatically highlight the first Home item as soon as rows load, and keep the Continue Watching scroll position unchanged when returning from an item unless it was removed.\n- Offline Detection, Watchlist & Multi-Server Fixes: Replaced single-host DNS offline checks with multi-host + network interface checks, added concurrent Watchlist timeouts, and kept offline Jellyfin libraries and multi-server labels visible in the sidebar.\n- Playback & Frame Rate Accuracy: Added PTS-delta frame-rate detection and 2x refresh preference (50/60Hz for 25–30fps) for Match Content Frame Rate, accurate Get Info frame rates, and a 500ms startup-stall recovery nudge.\n- App Version Bump: v1.11.5 (versionCode 64)",
+    "releaseDate": "2026-12-02"
 }
