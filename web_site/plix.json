@@ -5,7 +5,7 @@
     "apkSha256": "eeb5f14bddaf66cd8d06e6abf351176be9881f32d37d3d40ed1dd89cbad1e4b3",
     "windowsUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_windows.exe",
     "windowsArm64Url": "https://github.com/Jman100/plix/releases/latest/download/plix_windows.exe",
-    "windowsSha256": "851a0741179d6bebde1a9e3e14b707b9a56fa7648aeb5b1e9b1c278430b1f103",
+    "windowsSha256": "165d4e815aa64f82d10f144a3cc6f126ebb9b7eeeb998bcf64924bd5c819e2d5",
     "linuxUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_linux.deb",
     "linuxSha256": "f3c80cf0ff6e589f4f4b1038dab7b1b3f68bc7635db2e36dd4c7c4dea51cd53c",
     "linuxArchUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_linux_arch.pkg.tar.zst",
