@@ -2,7 +2,7 @@
     "version": "1.11.5",
     "versionCode": 64,
     "apkUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_android.apk",
-    "apkSha256": "d3b097df4bd0ac92e0044675b55926481fb48b22d639cbe167e49ca2aa44c814",
+    "apkSha256": "eeb5f14bddaf66cd8d06e6abf351176be9881f32d37d3d40ed1dd89cbad1e4b3",
     "windowsUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_windows.exe",
     "windowsArm64Url": "https://github.com/Jman100/plix/releases/latest/download/plix_windows.exe",
     "windowsSha256": "851a0741179d6bebde1a9e3e14b707b9a56fa7648aeb5b1e9b1c278430b1f103",
