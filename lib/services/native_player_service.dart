@@ -592,6 +592,15 @@ class NativePlayerService {
     } catch (_) {}
   }
 
+  Future<void> setVideoZoom(bool zoomed) async {
+    if (useMediaKit) return;
+    try {
+      await _channel.invokeMethod('setVideoZoom', {
+        'zoomed': zoomed,
+      });
+    } catch (_) {}
+  }
+
   Future<void> dispose() async {
     await stop();
   }

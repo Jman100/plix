@@ -262,6 +262,10 @@ class JellyfinMediaService {
 
     String? resolutionStr;
 
+    String? videoScanType;
+
+    String? videoDisplayTitle;
+
     String? videoFrameRate;
 
     int? audioChannels;
@@ -365,6 +369,27 @@ class JellyfinMediaService {
 
         videoCodec ??= codec;
 
+        final dispTitle = streamMap['DisplayTitle']?.toString() ?? streamMap['Title']?.toString();
+        if (dispTitle != null && dispTitle.isNotEmpty) {
+          videoDisplayTitle ??= dispTitle;
+        }
+
+        final isInterlacedRaw = streamMap['IsInterlaced'];
+        final dispLower = (dispTitle ?? '').toLowerCase();
+        final isInterlacedStream = isInterlacedRaw == true ||
+            isInterlacedRaw?.toString().toLowerCase() == 'true' ||
+            dispLower.contains('interlaced') ||
+            dispLower.contains('1080i') ||
+            dispLower.contains('720i') ||
+            dispLower.contains('480i') ||
+            dispLower.contains('576i');
+        if (isInterlacedStream) {
+          videoScanType ??= 'interlaced';
+        } else if (isInterlacedRaw == false || isInterlacedRaw?.toString().toLowerCase() == 'false') {
+          videoScanType ??= 'progressive';
+        }
+        final scanSuffix = isInterlacedStream ? 'i' : 'p';
+
         final w = (streamMap['Width'] as num?)?.toInt();
 
         final h = (streamMap['Height'] as num?)?.toInt();
@@ -381,19 +406,19 @@ class JellyfinMediaService {
 
           } else if (width >= 1800 || height >= 800) {
 
-            resolutionStr = '1080p';
+            resolutionStr = '1080$scanSuffix';
 
           } else if (width >= 1200 || height >= 540) {
 
-            resolutionStr = '720p';
+            resolutionStr = '720$scanSuffix';
 
           } else if (width >= 640 || height >= 400) {
 
-            resolutionStr = '480p';
+            resolutionStr = '480$scanSuffix';
 
           } else if (height > 0) {
 
-            resolutionStr = '${height}p';
+            resolutionStr = '$height$scanSuffix';
 
           }
 
@@ -687,6 +712,10 @@ class JellyfinMediaService {
       audioCodec: audioCodec,
 
       videoResolution: resolutionStr,
+
+      videoScanType: videoScanType,
+
+      videoDisplayTitle: videoDisplayTitle,
 
       audioChannels: audioChannels,
 

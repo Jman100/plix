@@ -126,13 +126,29 @@ class MainActivity: FlutterActivity() {
         }
     }
 
+    private fun isCurrentVideoHdr(): Boolean {
+        val format = exoPlayer?.videoFormat ?: return false
+        val colorTransfer = format.colorInfo?.colorTransfer ?: C.COLOR_TRANSFER_SDR
+        if (colorTransfer == C.COLOR_TRANSFER_ST2084 || colorTransfer == C.COLOR_TRANSFER_HLG) {
+            return true
+        }
+        val codecs = format.codecs?.lowercase() ?: ""
+        return codecs.startsWith("dvhe") || codecs.startsWith("dvh1") || codecs.startsWith("dav1")
+    }
+
     private fun isMatchContentFrameRateEnabled(): Boolean {
         if (matchContentFrameRateEnabled != null) {
             return matchContentFrameRateEnabled == true
         }
         return try {
             val prefs = getSharedPreferences("FlutterSharedPreferences", Context.MODE_PRIVATE)
-            prefs.getBoolean("flutter.match_content_frame_rate", false)
+            val mode = prefs.getString("flutter.match_content_frame_rate_mode", null)
+            when (mode) {
+                "all" -> true
+                "sdr_only" -> !isCurrentVideoHdr()
+                "off" -> false
+                else -> prefs.getBoolean("flutter.match_content_frame_rate", false)
+            }
         } catch (_: Exception) {
             false
         }
@@ -146,6 +162,7 @@ class MainActivity: FlutterActivity() {
     private var videoSurfaceView: SurfaceView? = null
     private var subtitleView: SubtitleView? = null
     private var aspectRatioFrameLayout: AspectRatioFrameLayout? = null
+    private var isVideoZoomed: Boolean = false
     private var exoPlayer: ExoPlayer? = null
     private var isSurfaceCreated: Boolean = false
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -598,6 +615,21 @@ class MainActivity: FlutterActivity() {
                             } else {
                                 resetDisplayMode()
                             }
+                        }
+                    }
+                    result.success(true)
+                }
+                "setVideoZoom" -> {
+                    val zoomed = call.argument<Boolean>("zoomed") ?: false
+                    isVideoZoomed = zoomed
+                    mainHandler.post {
+                        aspectRatioFrameLayout?.let { layout ->
+                            layout.resizeMode = if (zoomed) {
+                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                            } else {
+                                AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            }
+                            layout.requestLayout()
                         }
                     }
                     result.success(true)
@@ -1507,6 +1539,8 @@ class MainActivity: FlutterActivity() {
         }
         exoPlayer = null
         subtitleView?.setCues(emptyList())
+        isVideoZoomed = false
+        aspectRatioFrameLayout?.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
         videoSurfaceView?.visibility = View.GONE
         aspectRatioFrameLayout?.visibility = View.GONE
     }
@@ -1728,6 +1762,8 @@ class MainActivity: FlutterActivity() {
                 nativePlayerChannel?.invokeMethod("onIsPlayingChanged", mapOf("isPlaying" to true))
             }
             aspectRatioFrameLayout?.let { layout ->
+                isVideoZoomed = false
+                layout.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 val lp = FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT,

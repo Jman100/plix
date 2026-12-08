@@ -727,6 +727,15 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   Timer? _gestureHudTimer;
 
+  // Mobile pinch-to-zoom state (fullscreen landscape Fit <-> Fill)
+  bool _isVideoZoomed = false;
+  String? _zoomStatusText;
+  Timer? _zoomStatusTimer;
+  bool _isPinching = false;
+  bool _pinchHandled = false;
+  bool _verticalDragStarted = false;
+  Offset? _scaleStartFocalPoint;
+
 
 
   bool get _isMobile => !PlixDeviceHelper.isDesktop && !PlixDeviceHelper.isTelevision;
@@ -1745,6 +1754,31 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
 
+  bool _resolveMatchContentFrameRate(SharedPreferences prefs, PlexMediaItem item) {
+    final mode = prefs.getString(ProfileService.key('match_content_frame_rate_mode')) ??
+        prefs.getString('match_content_frame_rate_mode');
+    if (mode == 'sdr_only') {
+      return !item.isHdr;
+    }
+    if (mode == 'all') {
+      return true;
+    }
+    if (mode == 'off') {
+      return false;
+    }
+    return prefs.getBool(ProfileService.key('match_content_frame_rate')) ??
+        prefs.getBool('match_content_frame_rate') ??
+        false;
+  }
+
+  Future<void> _syncMatchContentFrameRateForCurrentItem() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final matchFrameRate = _resolveMatchContentFrameRate(prefs, _currentItem);
+      await _nativePlayer.setMatchContentFrameRate(matchFrameRate);
+    } catch (_) {}
+  }
+
   Future<void> _loadPlayerPreferences() async {
 
 
@@ -1758,9 +1792,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
       final screenOff = prefs.getBool('continue_playback_screen_off') ?? false;
-      final matchFrameRate = prefs.getBool(ProfileService.key('match_content_frame_rate')) ??
-          prefs.getBool('match_content_frame_rate') ??
-          false;
+      final matchFrameRate = _resolveMatchContentFrameRate(prefs, _currentItem);
 
       _continuePlaybackScreenOff = screenOff;
       final anon = _isLocalDownloaded ||
@@ -2294,6 +2326,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
           item = fullItem;
+          _syncMatchContentFrameRateForCurrentItem();
 
 
 
@@ -2408,6 +2441,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
       _currentItem = ep;
+      _syncMatchContentFrameRateForCurrentItem();
 
 
 
@@ -3279,6 +3313,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
       if (isPortrait) {
+      if (_isVideoZoomed) {
+        _isVideoZoomed = false;
+        _nativePlayer.setVideoZoom(false);
+      }
 
 
 
@@ -3307,6 +3345,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
     if (isPortrait) {
+      if (_isVideoZoomed) {
+        _isVideoZoomed = false;
+        _nativePlayer.setVideoZoom(false);
+      }
 
 
 
@@ -4900,6 +4942,133 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
     _finishGesture();
 
+  }
+
+  void _setVideoZoom(bool zoomed, {bool showFeedback = true}) {
+    if (_isVideoZoomed == zoomed && !showFeedback) return;
+    _nativePlayer.setVideoZoom(zoomed);
+    _zoomStatusTimer?.cancel();
+    if (!mounted) {
+      _isVideoZoomed = zoomed;
+      return;
+    }
+    setState(() {
+      _isVideoZoomed = zoomed;
+      if (showFeedback) {
+        _zoomStatusText = zoomed ? 'Zoomed to Fill' : 'Fit to Screen';
+      }
+    });
+    if (showFeedback) {
+      HapticFeedback.lightImpact();
+      _zoomStatusTimer = Timer(const Duration(milliseconds: 1200), () {
+        if (mounted) {
+          setState(() {
+            _zoomStatusText = null;
+          });
+        }
+      });
+    }
+  }
+
+  void _handleScaleStart(ScaleStartDetails details) {
+    if (!_isMobile) return;
+    _isPinching = details.pointerCount >= 2;
+    _pinchHandled = false;
+    _verticalDragStarted = false;
+    _scaleStartFocalPoint = details.focalPoint;
+  }
+
+  void _handleScaleUpdate(ScaleUpdateDetails details) {
+    if (!_isMobile) return;
+
+    if (details.pointerCount >= 2) {
+      if (!_isPinching) {
+        _isPinching = true;
+        if (_verticalDragStarted) {
+          _verticalDragStarted = false;
+          _handleVerticalDragCancel();
+        }
+      }
+      if (!_pinchHandled && !_isInPip && !IPhoneDuoService.isTabletop(context)) {
+        if (details.scale >= 1.15 && !_isVideoZoomed) {
+          _pinchHandled = true;
+          _setVideoZoom(true);
+        } else if (details.scale <= 0.85 && _isVideoZoomed) {
+          _pinchHandled = true;
+          _setVideoZoom(false);
+        }
+      }
+      return;
+    }
+
+    if (_isPinching) return;
+
+    // Single-finger vertical drag for brightness / volume
+    if (!_verticalDragStarted) {
+      final start = _scaleStartFocalPoint ?? details.focalPoint;
+      final totalDelta = details.focalPoint - start;
+      if (totalDelta.dy.abs() > 8.0 && totalDelta.dy.abs() > totalDelta.dx.abs()) {
+        _verticalDragStarted = true;
+        _handleVerticalDragStart(DragStartDetails(
+          globalPosition: start,
+          localPosition: details.localFocalPoint,
+        ));
+      }
+    }
+    if (_verticalDragStarted) {
+      _handleVerticalDragUpdate(DragUpdateDetails(
+        globalPosition: details.focalPoint,
+        localPosition: details.localFocalPoint,
+        delta: details.focalPointDelta,
+        primaryDelta: details.focalPointDelta.dy,
+      ));
+    }
+  }
+
+  void _handleScaleEnd(ScaleEndDetails details) {
+    if (!_isMobile) return;
+    if (_verticalDragStarted) {
+      _verticalDragStarted = false;
+      _handleVerticalDragEnd(DragEndDetails(velocity: details.velocity));
+    }
+    _isPinching = false;
+    _pinchHandled = false;
+    _scaleStartFocalPoint = null;
+  }
+
+  Widget _buildZoomStatusHud() {
+    if (_zoomStatusText == null) return const SizedBox.shrink();
+    return IgnorePointer(
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+          decoration: BoxDecoration(
+            color: Colors.black.withOpacity(0.75),
+            borderRadius: BorderRadius.circular(24),
+            border: Border.all(color: Colors.white.withOpacity(0.18)),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                _isVideoZoomed ? Icons.zoom_out_map_rounded : Icons.fit_screen_rounded,
+                color: Colors.white,
+                size: 18,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                _zoomStatusText!,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
 
@@ -7953,6 +8122,7 @@ void _showSubtitleSelector() {
 
 
     _gestureHudTimer?.cancel();
+    _zoomStatusTimer?.cancel();
 
     _nativePlayer.resetBrightness();
 
@@ -9555,6 +9725,7 @@ void _showSubtitleSelector() {
 
 
                       controls: NoVideoControls,
+                      fit: _isVideoZoomed ? BoxFit.cover : BoxFit.contain,
 
 
 
@@ -12106,19 +12277,15 @@ void _showSubtitleSelector() {
 
 
 
-              onVerticalDragStart: isMobile ? _handleVerticalDragStart : null,
+              onScaleStart: isMobile ? _handleScaleStart : null,
 
 
 
-              onVerticalDragUpdate: isMobile ? _handleVerticalDragUpdate : null,
+              onScaleUpdate: isMobile ? _handleScaleUpdate : null,
 
 
 
-              onVerticalDragEnd: isMobile ? _handleVerticalDragEnd : null,
-
-
-
-              onVerticalDragCancel: isMobile ? _handleVerticalDragCancel : null,
+              onScaleEnd: isMobile ? _handleScaleEnd : null,
 
 
 
@@ -12191,6 +12358,7 @@ void _showSubtitleSelector() {
 
 
                       controls: NoVideoControls,
+                      fit: _isVideoZoomed ? BoxFit.cover : BoxFit.contain,
 
 
 
@@ -16033,6 +16201,8 @@ void _showSubtitleSelector() {
 
 
               _buildGestureHud(isCompact: false),
+
+              _buildZoomStatusHud(),
 
               // Error state overlay on top of everything
               if (_hasError)

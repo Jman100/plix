@@ -51,7 +51,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   bool _autoSkipIntro = false;
   bool _playTvThemes = true;
   bool _continuePlaybackScreenOff = false;
-  bool _matchContentFrameRate = false;
+  String _matchContentFrameRateMode = 'off'; // 'off', 'all', 'sdr_only'
   bool _showTvCastCrew = false; // Default false
   final FocusNode _tvCastCrewFocusNode = FocusNode();
   final FocusNode _skipIntroFocusNode = FocusNode();
@@ -332,7 +332,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _autoSkipIntro = prefs.getBool(ProfileService.key('auto_skip_intro')) ?? prefs.getBool('auto_skip_intro') ?? false;
         _playTvThemes = prefs.getBool(ProfileService.key('play_tv_show_themes')) ?? prefs.getBool('play_tv_show_themes') ?? true;
         _continuePlaybackScreenOff = prefs.getBool(ProfileService.key('continue_playback_screen_off')) ?? prefs.getBool('continue_playback_screen_off') ?? false;
-        _matchContentFrameRate = prefs.getBool(ProfileService.key('match_content_frame_rate')) ?? prefs.getBool('match_content_frame_rate') ?? false;
+        final savedFrameRateMode = prefs.getString(ProfileService.key('match_content_frame_rate_mode')) ??
+            prefs.getString('match_content_frame_rate_mode');
+        if (savedFrameRateMode == 'all' || savedFrameRateMode == 'sdr_only' || savedFrameRateMode == 'off') {
+          _matchContentFrameRateMode = savedFrameRateMode!;
+        } else {
+          final legacyMatch = prefs.getBool(ProfileService.key('match_content_frame_rate')) ??
+              prefs.getBool('match_content_frame_rate') ??
+              false;
+          _matchContentFrameRateMode = legacyMatch ? 'all' : 'off';
+        }
         _showTvCastCrew = prefs.getBool(ProfileService.key('tv_player_cast_crew')) ?? prefs.getBool('tv_player_cast_crew') ?? false;
         _hwdecMode = prefs.getString('desktop_hwdec_mode') ?? NativePlayerService.hwdecMode;
         _quickRewindSeconds = prefs.getInt(ProfileService.key('quick_rewind_seconds')) ?? prefs.getInt('quick_rewind_seconds') ?? 10;
@@ -787,14 +796,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
     } catch (_) {}
   }
 
-  Future<void> _toggleMatchContentFrameRate() async {
-    final newVal = !_matchContentFrameRate;
-    setState(() => _matchContentFrameRate = newVal);
+  String get _matchContentFrameRateLabel {
+    switch (_matchContentFrameRateMode) {
+      case 'all':
+        return 'Enabled';
+      case 'sdr_only':
+        return 'SDR Only';
+      default:
+        return 'Disabled';
+    }
+  }
+
+  Future<void> _cycleMatchContentFrameRate() async {
+    const modes = ['off', 'sdr_only', 'all'];
+    final idx = modes.indexOf(_matchContentFrameRateMode);
+    final nextMode = modes[(idx + 1) % modes.length];
+    setState(() => _matchContentFrameRateMode = nextMode);
     final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(ProfileService.key('match_content_frame_rate'), newVal);
-    await prefs.setBool('match_content_frame_rate', newVal);
+    await prefs.setString(ProfileService.key('match_content_frame_rate_mode'), nextMode);
+    await prefs.setString('match_content_frame_rate_mode', nextMode);
+    final boolCompat = nextMode == 'all';
+    await prefs.setBool(ProfileService.key('match_content_frame_rate'), boolCompat);
+    await prefs.setBool('match_content_frame_rate', boolCompat);
     try {
-      await NativePlayerService().setMatchContentFrameRate(newVal);
+      await NativePlayerService().setMatchContentFrameRate(boolCompat);
     } catch (_) {}
   }
 
@@ -1166,10 +1191,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
                           : _skipFocusNode.requestFocus(),
                       onDown: () => _showRatingsFocusNode.requestFocus(),
                       title: 'Match Content Frame Rate',
-                      subtitle: 'Switch display refresh rate to match the playing video when supported',
-                      trailing: _matchContentFrameRate ? 'Enabled' : 'Disabled',
+                      subtitle: 'Switch display refresh rate to match the playing video when supported (Disabled, SDR Only, or Enabled)',
+                      trailing: _matchContentFrameRateLabel,
                       isInteractive: true,
-                      onTap: _toggleMatchContentFrameRate,
+                      onTap: _cycleMatchContentFrameRate,
                     ),
                   ] else if (PlixDeviceHelper.isDesktop) ...[
                     const SizedBox(height: 10),
