@@ -7,11 +7,11 @@
     "windowsArm64Url": "https://github.com/Jman100/plix/releases/latest/download/plix_windows.exe",
     "windowsSha256": "165d4e815aa64f82d10f144a3cc6f126ebb9b7eeeb998bcf64924bd5c819e2d5",
     "linuxUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_linux.deb",
-    "linuxSha256": "f3c80cf0ff6e589f4f4b1038dab7b1b3f68bc7635db2e36dd4c7c4dea51cd53c",
+    "linuxSha256": "cc66da06848cf06f1d9e257f763fb04749ef201c461a4cc459b84033db7c2785",
     "linuxArchUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_linux_arch.pkg.tar.zst",
-    "linuxArchSha256": "984cf041c431f62e76025f585d20373cb05448d5ba9d9509cb1a801a7c5fa943",
+    "linuxArchSha256": "08be5e924ac9e159d32d3341138fa339502e295c019b5a6f8940d059ffc7e8b0",
     "linuxTarballUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_linux_portable.tar.gz",
-    "linuxTarballSha256": "659997e280970a7cff7fabaf2839910fefa85d938d09519f3b5ef703ae4aeb98",
+    "linuxTarballSha256": "1016c4a7c14af7ef6cffccb2115afa7641698bcad6505c148d1d96da079dce47",
     "releaseNotes": "- Watch Together (Plex & Jellyfin SyncPlay): Added full Watch Together support compatible with official Plex Watch Together rooms and Jellyfin SyncPlay groups, including live room creation, Plex friend invites, shared lobby list with Plex/Jellyfin sections, notification badges, global invite toasts, user action/join/leave toasts, automatic room cleanup on exit, and dedicated Watch Together settings (Hide Watch Together, Sync Correction, and Speed to Sync).\n- Jellyfin Live TV & EPG Guide: Added Live TV sidebar navigation, compact flush TV guide grid with channel numbers and show progress, stream/tuner release on exit, live show overlay with start/end times, and DVR recording support.\n- Mobile & Playback Improvements: Added mobile pinch-to-zoom fullscreen video fill, SDR Only mode for Match Content Frame Rate, accurate 1080i resolution tags in search results, and improved playback/subtitle error reporting.\n- App Version Bump: v2.0.0 (versionCode 65)",
     "releaseDate": "2026-12-17"
 }
