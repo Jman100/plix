@@ -53,6 +53,11 @@ import '../app_theme.dart';
 
 
 import '../models/plex_media_item.dart';
+import '../models/live_tv_models.dart';
+import '../models/watch_together_models.dart';
+import '../services/jellyfin_media_service.dart';
+import '../services/jellyfin_syncplay_service.dart';
+import '../services/watch_together_service.dart';
 
 import '../models/subtitle_search_result.dart';
 
@@ -305,6 +310,17 @@ class PlayerScreen extends StatefulWidget {
 
 
   final int initialPositionMs;
+  final bool isLiveTv;
+  final LiveTvChannel? liveTvChannel;
+  final String? liveTvStreamUrl;
+  final String? liveTvStreamId;
+  final bool liveTvSupportsDvr;
+  final WatchTogetherRoom? watchTogetherRoom;
+  final int? watchTogetherUserId;
+  final JellyfinSyncPlayGroup? jellyfinSyncPlayGroup;
+  final JellyfinSyncPlaySession? jellyfinSyncPlaySession;
+  final bool jellyfinSyncPlayCreatedNow;
+  final int jellyfinSyncPlayInitialPositionMs;
 
 
 
@@ -333,6 +349,17 @@ class PlayerScreen extends StatefulWidget {
 
 
     this.initialPositionMs = 0,
+    this.isLiveTv = false,
+    this.liveTvChannel,
+    this.liveTvStreamUrl,
+    this.liveTvStreamId,
+    this.liveTvSupportsDvr = false,
+    this.watchTogetherRoom,
+    this.watchTogetherUserId,
+    this.jellyfinSyncPlayGroup,
+    this.jellyfinSyncPlaySession,
+    this.jellyfinSyncPlayCreatedNow = false,
+    this.jellyfinSyncPlayInitialPositionMs = 0,
 
 
 
@@ -729,6 +756,52 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   // Mobile pinch-to-zoom state (fullscreen landscape Fit <-> Fill)
   bool _isVideoZoomed = false;
+  PlexSyncplayClient? _syncplayClient;
+  StreamSubscription? _syncplaySub;
+  JellyfinSyncPlaySession? _jfSyncPlaySession;
+  StreamSubscription? _jfCommandSub;
+  StreamSubscription? _jfUsersSub;
+  StreamSubscription? _jfToastSub;
+  int _syncplayParticipantCount = 0;
+  bool _waitingForWatchTogetherFriends = false;
+  int? _pendingSyncplaySeekMs;
+  bool? _pendingSyncplayPaused;
+  String? _watchTogetherToastText;
+  Timer? _watchTogetherToastTimer;
+  Timer? _speedToSyncResetTimer;
+  bool _leftWatchTogetherRoom = false;
+
+  void _applyWatchTogetherDriftSync({
+    required int targetMs,
+    required bool shouldSeek,
+    required bool isPaused,
+  }) {
+    final driftMs = (targetMs - _currentPositionMs).abs();
+    final syncCorrection = WatchTogetherService.instance.syncCorrectionNotifier.value;
+    final speedToSync = WatchTogetherService.instance.speedToSyncNotifier.value;
+    if (shouldSeek && driftMs > 2500) {
+      _nativePlayer.seekTo(targetMs);
+      _currentPositionMs = targetMs;
+      return;
+    }
+    if (!syncCorrection || isPaused || !_isPlaying) return;
+    if (speedToSync && driftMs > 800 && driftMs <= 4000) {
+      final catchUpSpeed = targetMs > _currentPositionMs ? 1.08 : 0.92;
+      _nativePlayer.setPlaybackSpeed(catchUpSpeed);
+      _speedToSyncResetTimer?.cancel();
+      _speedToSyncResetTimer = Timer(const Duration(milliseconds: 2500), () {
+        if (mounted) {
+          _nativePlayer.setPlaybackSpeed(_playbackSpeed);
+        }
+      });
+    } else if (driftMs > 2500) {
+      _nativePlayer.seekTo(targetMs);
+      _currentPositionMs = targetMs;
+    }
+  }
+
+  bool get _isWatchTogetherActive =>
+      widget.watchTogetherRoom != null || widget.jellyfinSyncPlayGroup != null;
   String? _zoomStatusText;
   Timer? _zoomStatusTimer;
   bool _isPinching = false;
@@ -1032,6 +1105,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
     _currentItem = widget.item;
+    _initWatchTogetherSync();
 
 
 
@@ -1203,7 +1277,11 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
 
-    _posSub = _nativePlayer.onPositionUpdate.listen(_onPositionUpdate);
+    _posSub = _nativePlayer.onPositionUpdate.listen((pos) {
+      _syncplayClient?.positionSeconds = pos / 1000.0;
+      _syncplayClient?.hasInitialBuffer = _isInitialized;
+      _onPositionUpdate(pos);
+    });
 
 
 
@@ -1971,7 +2049,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
 
-    if (_autoplayEnabled && _currentItem.isEpisode && !_autoplayTriggered) {
+    if (!_isWatchTogetherActive && _autoplayEnabled && _currentItem.isEpisode && !_autoplayTriggered) {
 
       _triggerAutoplayCountdown();
 
@@ -1997,7 +2075,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   void _triggerAutoplayCountdown() async {
 
-    if (!_autoplayEnabled || !_currentItem.isEpisode || _isAutoplayCountdownActive || _autoplayTriggered) {
+    if (_isWatchTogetherActive || !_autoplayEnabled || !_currentItem.isEpisode || _isAutoplayCountdownActive || _autoplayTriggered) {
 
       return;
 
@@ -2056,6 +2134,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
     _autoplayTimer?.cancel();
+    _watchTogetherToastTimer?.cancel();
+    _speedToSyncResetTimer?.cancel();
+    _leaveWatchTogetherRoom();
 
     _autoplayTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
 
@@ -2219,8 +2300,51 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
   }
 
-  void _exitPlayer() {
+  void _leaveWatchTogetherRoom() {
+    if (_leftWatchTogetherRoom) return;
+    _leftWatchTogetherRoom = true;
+    _syncplaySub?.cancel();
+    _syncplaySub = null;
+    final room = widget.watchTogetherRoom;
+    _syncplayClient?.dispose();
+    _syncplayClient = null;
 
+    _jfCommandSub?.cancel();
+    _jfCommandSub = null;
+    _jfUsersSub?.cancel();
+    _jfUsersSub = null;
+    _jfToastSub?.cancel();
+    _jfToastSub = null;
+    if (_jfSyncPlaySession != null) {
+      _jfSyncPlaySession?.dispose();
+      _jfSyncPlaySession = null;
+      JellyfinSyncPlayService.instance.leaveGroup(
+        server: widget.server,
+        clientId: widget.clientId,
+      );
+    }
+
+    if (room == null) return;
+    final shouldDelete =
+        (widget.watchTogetherUserId != null && room.createdBy == widget.watchTogetherUserId) ||
+            _syncplayParticipantCount <= 1;
+    if (shouldDelete) {
+      WatchTogetherService.instance.removeRoomLocally(room.id);
+      PlexAuthService().getSavedToken().then((token) {
+        final t = (token != null && token.isNotEmpty) ? token : widget.server.accessToken;
+        if (t.isNotEmpty) {
+          WatchTogetherService.instance.deleteRoom(
+            plexToken: t,
+            clientId: widget.clientId,
+            roomId: room.id,
+          );
+        }
+      });
+    }
+  }
+
+  void _exitPlayer() {
+    _leaveWatchTogetherRoom();
     _nativePlayer.stop();
 
     _timelineService.stop(_currentPositionMs);
@@ -2236,6 +2360,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
   void _cancelAutoplay() {
 
     _autoplayTimer?.cancel();
+    _watchTogetherToastTimer?.cancel();
+    _speedToSyncResetTimer?.cancel();
+    _leaveWatchTogetherRoom();
 
     setState(() {
 
@@ -2258,10 +2385,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
   Future<void> _fetchAdjacentEpisodes() async {
-
-
-
-    if (!_currentItem.isEpisode) {
+    if (!_currentItem.isEpisode || _isWatchTogetherActive) {
 
 
 
@@ -2403,6 +2527,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
     _autoplayTimer?.cancel();
+    _watchTogetherToastTimer?.cancel();
+    _speedToSyncResetTimer?.cancel();
+    _leaveWatchTogetherRoom();
 
 
 
@@ -2610,6 +2737,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
     _autoplayTimer?.cancel();
+    _watchTogetherToastTimer?.cancel();
+    _speedToSyncResetTimer?.cancel();
+    _leaveWatchTogetherRoom();
 
 
 
@@ -3957,7 +4087,9 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
 
-        streamUrl = _mediaService.buildDirectPlayUrl(partKey);
+        streamUrl = (widget.isLiveTv && widget.liveTvStreamUrl != null && widget.liveTvStreamUrl!.isNotEmpty)
+            ? widget.liveTvStreamUrl!
+            : _mediaService.buildDirectPlayUrl(partKey);
 
 
 
@@ -3974,6 +4106,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
         }
 
 
+
+        if (!widget.server.isJellyfin && _selectedSubtitle == null && _currentItem.partId != null && _currentItem.partId!.isNotEmpty) {
+          await _mediaService.setSubtitleStream(partId: _currentItem.partId!, subtitleStreamId: '0');
+        }
 
         _currentPlaySessionId = '${widget.clientId}_${DateTime.now().millisecondsSinceEpoch}';
         streamUrl = _mediaService.buildTranscodeUrl(
@@ -3996,7 +4132,7 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
         );
 
-
+        await _mediaService.prepareTranscodeDecision(streamUrl);
 
       }
 
@@ -4227,23 +4363,42 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
 
+        final initialSeekMs = _pendingSyncplaySeekMs;
+        final initialPaused = _pendingSyncplayPaused;
+        _pendingSyncplaySeekMs = null;
+        _pendingSyncplayPaused = null;
+        final shouldStartPaused = _waitingForWatchTogetherFriends || initialPaused == true;
         setState(() {
-
-
-
           _isInitialized = true;
-
-
-
-          _isPlaying = true;
-
-
-
-          _isPaused = false;
-
-
-
+          if (initialSeekMs != null && initialSeekMs > 2500) {
+            _currentPositionMs = initialSeekMs;
+          }
+          if (shouldStartPaused) {
+            _isPlaying = false;
+            _isPaused = true;
+          } else {
+            _isPlaying = true;
+            _isPaused = false;
+          }
+          if (_waitingForWatchTogetherFriends) {
+            _showControls = false;
+          }
         });
+        if (initialSeekMs != null && initialSeekMs > 2500) {
+          _nativePlayer.seekTo(initialSeekMs);
+        }
+        if (shouldStartPaused) {
+          _nativePlayer.pause();
+        }
+        if (_jfSyncPlaySession != null) {
+          JellyfinSyncPlayService.instance.ready(
+            server: widget.server,
+            clientId: widget.clientId,
+            positionMs: _currentPositionMs,
+            isPlaying: _isPlaying,
+            playlistItemId: _jfSyncPlaySession?.currentPlaylistItemId ?? '',
+          );
+        }
 
 
 
@@ -4714,7 +4869,10 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
       _timelineService.pause(_currentPositionMs);
 
-
+      _syncplayClient?.notifyUserPlayPause(true, _currentPositionMs / 1000.0);
+      if (_jfSyncPlaySession != null) {
+        JellyfinSyncPlayService.instance.pause(server: widget.server, clientId: widget.clientId);
+      }
 
       _showCenterFeedback(Icons.pause_rounded);
 
@@ -4729,18 +4887,16 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
       _isPaused = false;
-
-
-
-      setState(() => _isPlaying = true);
-
-
-
+      setState(() {
+        _isPlaying = true;
+        _waitingForWatchTogetherFriends = false;
+      });
       _nativePlayer.resume();
-
-
-
       _timelineService.resume(_currentPositionMs);
+      _syncplayClient?.notifyUserPlayPause(false, _currentPositionMs / 1000.0);
+      if (_jfSyncPlaySession != null) {
+        JellyfinSyncPlayService.instance.unpause(server: widget.server, clientId: widget.clientId);
+      }
 
 
 
@@ -5526,6 +5682,28 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
     if (_isLocalDownloaded || _selectedQuality.isDirectPlay || widget.server.isJellyfin) {
       _nativePlayer.seekTo(clampedTarget);
       _timelineService.updatePosition(clampedTarget);
+      _syncplayClient?.notifyUserSeek(clampedTarget / 1000.0);
+      if (_jfSyncPlaySession != null) {
+        final pid = _jfSyncPlaySession?.currentPlaylistItemId ?? '';
+        final wasPlaying = _isPlaying;
+        JellyfinSyncPlayService.instance
+            .seek(
+              server: widget.server,
+              clientId: widget.clientId,
+              positionMs: clampedTarget,
+            )
+            .then((_) {
+          if (_jfSyncPlaySession != null) {
+            JellyfinSyncPlayService.instance.ready(
+              server: widget.server,
+              clientId: widget.clientId,
+              positionMs: clampedTarget,
+              isPlaying: wasPlaying,
+              playlistItemId: pid,
+            );
+          }
+        });
+      }
       _currentPositionMs = clampedTarget;
       if (mounted) setState(() {});
     } else {
@@ -5920,6 +6098,203 @@ class _PlayerScreenState extends State<PlayerScreen> with WidgetsBindingObserver
 
 
 
+
+  void _showWatchTogetherToast(String text, {Duration duration = const Duration(seconds: 3)}) {
+    _watchTogetherToastTimer?.cancel();
+    _speedToSyncResetTimer?.cancel();
+    if (!mounted) return;
+    setState(() => _watchTogetherToastText = text);
+    _watchTogetherToastTimer = Timer(duration, () {
+      if (mounted) {
+        setState(() => _watchTogetherToastText = null);
+      }
+    });
+  }
+
+  Future<void> _initWatchTogetherSync() async {
+    final jfGroup = widget.jellyfinSyncPlayGroup;
+    if (jfGroup != null) {
+      final session = widget.jellyfinSyncPlaySession ??
+          JellyfinSyncPlaySession(
+            server: widget.server,
+            clientId: widget.clientId,
+            groupId: jfGroup.groupId,
+          );
+      _jfSyncPlaySession = session;
+      _syncplayParticipantCount = jfGroup.participants.length;
+      if (widget.jellyfinSyncPlayCreatedNow) {
+        _pendingSyncplayPaused = true;
+        _showControls = false;
+        _showWatchTogetherToast(
+          'Room created — press Play at any time',
+          duration: const Duration(seconds: 5),
+        );
+      }
+      if (widget.jellyfinSyncPlayInitialPositionMs > 2500) {
+        _pendingSyncplaySeekMs = widget.jellyfinSyncPlayInitialPositionMs;
+      }
+      _jfUsersSub = session.onUsersUpdated.listen((users) {
+        if (mounted) setState(() => _syncplayParticipantCount = users.length);
+      });
+      _jfToastSub = session.onToast.listen((msg) {
+        _showWatchTogetherToast(msg);
+      });
+      _jfCommandSub = session.onPlaybackEvent.listen((ev) {
+        if (!mounted) return;
+        final targetMs = (ev.positionSeconds * 1000).round();
+        if (!_isInitialized) {
+          if (ev.shouldSeek && targetMs > 2500) {
+            _pendingSyncplaySeekMs = targetMs;
+          }
+          _pendingSyncplayPaused = ev.isPaused;
+          return;
+        }
+        final driftMs = (targetMs - _currentPositionMs).abs();
+        _applyWatchTogetherDriftSync(
+          targetMs: targetMs,
+          shouldSeek: ev.shouldSeek,
+          isPaused: ev.isPaused,
+        );
+        if (ev.shouldSeek && driftMs > 2500) {
+          JellyfinSyncPlayService.instance.ready(
+            server: widget.server,
+            clientId: widget.clientId,
+            positionMs: targetMs,
+            isPlaying: !ev.isPaused,
+            playlistItemId: session.currentPlaylistItemId ?? '',
+          );
+        }
+        if (ev.isPaused && _isPlaying) {
+          _isPaused = true;
+          setState(() => _isPlaying = false);
+          _nativePlayer.pause();
+        } else if (!ev.isPaused && !_isPlaying) {
+          _isPaused = false;
+          setState(() => _isPlaying = true);
+          _nativePlayer.resume();
+        }
+      });
+      if (widget.jellyfinSyncPlaySession == null) {
+        try {
+          await session.connect();
+        } catch (_) {}
+      }
+      return;
+    }
+
+    final room = widget.watchTogetherRoom;
+    if (room == null) return;
+    if (room.users.length > 1) {
+      if (mounted) {
+        setState(() {
+          _waitingForWatchTogetherFriends = true;
+          _showControls = false;
+        });
+      } else {
+        _waitingForWatchTogetherFriends = true;
+        _showControls = false;
+      }
+    }
+    final client = PlexSyncplayClient(
+      room: room,
+      userId: widget.watchTogetherUserId ?? 0,
+      deviceIdentifier: widget.clientId,
+      deviceName: PlixDeviceHelper.deviceName,
+    );
+    if (_waitingForWatchTogetherFriends) {
+      client.isPaused = true;
+    }
+    _syncplayClient = client;
+    client.onUsersUpdated.listen((users) {
+      if (!mounted) return;
+      final allJoined = _waitingForWatchTogetherFriends &&
+          room.users.length > 1 &&
+          users.length >= room.users.length;
+      setState(() {
+        _syncplayParticipantCount = users.length;
+        if (allJoined) {
+          _waitingForWatchTogetherFriends = false;
+          _isPaused = false;
+          _isPlaying = true;
+        }
+      });
+      if (allJoined && _isInitialized) {
+        _nativePlayer.resume();
+        _syncplayClient?.notifyUserPlayPause(false, _currentPositionMs / 1000.0);
+      }
+    });
+    _syncplaySub = client.onPlaybackEvent.listen((ev) {
+      if (!mounted) return;
+      final targetMs = (ev.positionSeconds * 1000).round();
+      if (!_isInitialized) {
+        if (ev.shouldSeek || targetMs > 2500) {
+          _pendingSyncplaySeekMs = targetMs;
+        }
+        _pendingSyncplayPaused = ev.isPaused;
+        return;
+      }
+      final driftMs = (targetMs - _currentPositionMs).abs();
+      if (!ev.isInitialSync) {
+        final who = (ev.setByUsername?.isNotEmpty == true) ? ev.setByUsername! : 'Someone';
+        if ((ev.shouldSeek || driftMs > 2500) && targetMs > _currentPositionMs + 2500) {
+          _showWatchTogetherToast('$who skipped ahead');
+        } else if ((ev.shouldSeek || driftMs > 2500) && targetMs < _currentPositionMs - 2500) {
+          _showWatchTogetherToast('$who rewound');
+        } else if (ev.isPaused && _isPlaying) {
+          _showWatchTogetherToast('$who paused');
+        } else if (!ev.isPaused && (!_isPlaying || _waitingForWatchTogetherFriends)) {
+          _showWatchTogetherToast('$who resumed');
+        }
+      }
+      _applyWatchTogetherDriftSync(
+        targetMs: targetMs,
+        shouldSeek: ev.shouldSeek,
+        isPaused: ev.isPaused,
+      );
+      if (ev.isPaused && _isPlaying) {
+        _isPaused = true;
+        setState(() => _isPlaying = false);
+        _nativePlayer.pause();
+      } else if (!ev.isPaused && (!_isPlaying || _waitingForWatchTogetherFriends)) {
+        _isPaused = false;
+        setState(() {
+          _isPlaying = true;
+          _waitingForWatchTogetherFriends = false;
+        });
+        _nativePlayer.resume();
+      }
+    });
+    try {
+      await client.connect();
+    } catch (_) {}
+  }
+
+  String? _formatLiveClock(DateTime? dt) {
+    if (dt == null) return null;
+    final local = dt.toLocal();
+    final h = local.hour % 12 == 0 ? 12 : local.hour % 12;
+    final m = local.minute.toString().padLeft(2, '0');
+    final ampm = local.hour >= 12 ? 'PM' : 'AM';
+    return '$h:$m $ampm';
+  }
+
+  void _goToGuide() {
+    if (mounted) Navigator.of(context).pop();
+  }
+
+  Future<void> _recordLiveTv() async {
+    final prog = widget.liveTvChannel?.currentProgram;
+    if (prog == null) return;
+    final ok = await JellyfinMediaService(server: widget.server).scheduleRecording(prog.id);
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(ok ? 'Recording scheduled: ${prog.name}' : 'Failed to schedule recording'),
+          backgroundColor: ok ? PlixTheme.plexGold : Colors.redAccent,
+        ),
+      );
+    }
+  }
 
   void _goToSeries() {
 
@@ -7797,7 +8172,9 @@ void _showSubtitleSelector() {
 
         }
 
-        streamUrl = _mediaService.buildDirectPlayUrl(partKey);
+        streamUrl = (widget.isLiveTv && widget.liveTvStreamUrl != null && widget.liveTvStreamUrl!.isNotEmpty)
+            ? widget.liveTvStreamUrl!
+            : _mediaService.buildDirectPlayUrl(partKey);
 
       } else {
 
@@ -7807,6 +8184,10 @@ void _showSubtitleSelector() {
         } else {
           _streamOffsetMs = currentPosition;
           startPos = 0;
+        }
+
+        if (!widget.server.isJellyfin && _selectedSubtitle == null && _currentItem.partId != null && _currentItem.partId!.isNotEmpty) {
+          await _mediaService.setSubtitleStream(partId: _currentItem.partId!, subtitleStreamId: '0');
         }
 
         _currentPlaySessionId = '${widget.clientId}_${DateTime.now().millisecondsSinceEpoch}';
@@ -7835,6 +8216,8 @@ void _showSubtitleSelector() {
           playSessionId: _currentPlaySessionId,
 
         );
+
+        await _mediaService.prepareTranscodeDecision(streamUrl);
 
       }
 
@@ -8118,11 +8501,19 @@ void _showSubtitleSelector() {
 
 
     _autoplayTimer?.cancel();
+    _watchTogetherToastTimer?.cancel();
+    _speedToSyncResetTimer?.cancel();
+    _leaveWatchTogetherRoom();
 
 
 
     _gestureHudTimer?.cancel();
     _zoomStatusTimer?.cancel();
+    if (widget.isLiveTv && widget.liveTvStreamId != null && widget.liveTvStreamId!.isNotEmpty) {
+      JellyfinMediaService(server: widget.server).closeLiveTvStream(widget.liveTvStreamId!);
+    }
+    _syncplaySub?.cancel();
+    _syncplayClient?.dispose();
 
     _nativePlayer.resetBrightness();
 
@@ -10393,7 +10784,76 @@ void _showSubtitleSelector() {
 
 
 
-                  // Buffering indicator
+                  if (_watchTogetherToastText != null)
+                Center(
+                  child: IgnorePointer(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withOpacity(0.88),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: PlixTheme.plexGold.withOpacity(0.85), width: 1.5),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.groups_rounded, size: 18, color: PlixTheme.plexGold),
+                          const SizedBox(width: 10),
+                          Flexible(
+                            child: Text(
+                              _watchTogetherToastText!,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+
+              if (_waitingForWatchTogetherFriends)
+                Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withOpacity(0.85),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: PlixTheme.plexGold.withOpacity(0.5)),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircularProgressIndicator(
+                          valueColor: AlwaysStoppedAnimation<Color>(PlixTheme.plexGold),
+                        ),
+                        const SizedBox(height: 14),
+                        const Text(
+                          'Waiting for friends to join...',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '${_syncplayParticipantCount > 0 ? _syncplayParticipantCount : 1} / ${widget.watchTogetherRoom?.users.length ?? 1} joined · Press Play to start',
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+              // Buffering indicator
 
 
 
@@ -12494,6 +12954,75 @@ void _showSubtitleSelector() {
 
 
 
+              if (_watchTogetherToastText != null)
+                Center(
+                  child: IgnorePointer(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withOpacity(0.88),
+                        borderRadius: BorderRadius.circular(20),
+                        border: Border.all(color: PlixTheme.plexGold.withOpacity(0.85), width: 1.5),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(Icons.groups_rounded, size: 18, color: PlixTheme.plexGold),
+                          const SizedBox(width: 10),
+                          Flexible(
+                            child: Text(
+                              _watchTogetherToastText!,
+                              textAlign: TextAlign.center,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+
+              if (_waitingForWatchTogetherFriends)
+                Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 20),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withOpacity(0.85),
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: PlixTheme.plexGold.withOpacity(0.5)),
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        CircularProgressIndicator(
+                          valueColor: AlwaysStoppedAnimation<Color>(PlixTheme.plexGold),
+                        ),
+                        const SizedBox(height: 14),
+                        const Text(
+                          'Waiting for friends to join...',
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontSize: 16,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          '${_syncplayParticipantCount > 0 ? _syncplayParticipantCount : 1} / ${widget.watchTogetherRoom?.users.length ?? 1} joined · Press Play to start',
+                          style: const TextStyle(
+                            color: Colors.white70,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
               // Buffering indicator
 
 
@@ -13702,7 +14231,11 @@ void _showSubtitleSelector() {
 
 
 
-                                            _currentItem.isEpisode ? _currentItem.title : _currentItem.displayTitle,
+                                            widget.isLiveTv
+                                                ? (widget.liveTvChannel?.currentProgram?.name ??
+                                                    widget.liveTvChannel?.name ??
+                                                    _currentItem.displayTitle)
+                                                : (_currentItem.isEpisode ? _currentItem.title : _currentItem.displayTitle),
 
 
 
@@ -13736,7 +14269,19 @@ void _showSubtitleSelector() {
 
                                           ),
 
-
+                                          if (widget.isLiveTv && widget.liveTvChannel != null) ...[
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              widget.liveTvChannel!.displayLabel,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: const TextStyle(
+                                                color: Colors.white70,
+                                                fontSize: 14,
+                                                fontWeight: FontWeight.w500,
+                                              ),
+                                            ),
+                                          ],
 
                                           const SizedBox(height: 4),
 
@@ -14042,8 +14587,8 @@ void _showSubtitleSelector() {
 
 
 
-                                              // Frame rate badge
-                                              if (_formattedFrameRate.isNotEmpty)
+                                              // Frame rate badge (hidden for Live TV)
+                                              if (_formattedFrameRate.isNotEmpty && !widget.isLiveTv)
                                                 _OsdBadge(
                                                   label: _formattedFrameRate,
                                                 ),
@@ -14054,10 +14599,17 @@ void _showSubtitleSelector() {
 
 
 
+                                              if (_isWatchTogetherActive)
+                                                _OsdBadge(
+                                                  label: _syncplayParticipantCount > 0
+                                                      ? 'WATCH TOGETHER ($_syncplayParticipantCount)'
+                                                      : 'WATCH TOGETHER',
+                                                  icon: Icons.groups_rounded,
+                                                  isHighlight: true,
+                                                  color: PlixTheme.plexGold,
+                                                ),
+
                                               // Direct play / Transcode badge
-
-
-
                                               _OsdBadge(
 
 
@@ -14119,6 +14671,22 @@ void _showSubtitleSelector() {
 
 
                                           ),
+
+                                          if (widget.isLiveTv && widget.liveTvChannel?.currentProgram?.overview.isNotEmpty == true) ...[
+                                            const SizedBox(height: 6),
+                                            ConstrainedBox(
+                                              constraints: const BoxConstraints(maxWidth: 560),
+                                              child: Text(
+                                                widget.liveTvChannel!.currentProgram!.overview,
+                                                maxLines: 2,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  color: Colors.white.withOpacity(0.8),
+                                                  fontSize: 12.5,
+                                                ),
+                                              ),
+                                            ),
+                                          ],
 
 
 
@@ -14447,8 +15015,9 @@ void _showSubtitleSelector() {
                                               ),
 
                                               child: Slider(
-
-                                                value: (_scrubbingPositionMs ?? progress).clamp(0.0, maxMs),
+                                                value: (widget.isLiveTv && widget.liveTvChannel?.currentProgram != null)
+                                                    ? (widget.liveTvChannel!.currentProgram!.progressFraction * maxMs).clamp(0.0, maxMs)
+                                                    : (_scrubbingPositionMs ?? progress).clamp(0.0, maxMs),
 
                                                 min: 0.0,
 
@@ -14526,7 +15095,9 @@ void _showSubtitleSelector() {
 
 
 
-                                                _formatDuration(Duration(milliseconds: effectiveProgressMs.toInt())),
+                                                widget.isLiveTv
+                                                    ? _formatLiveClock(widget.liveTvChannel?.currentProgram?.startDate) ?? 'LIVE'
+                                                    : _formatDuration(Duration(milliseconds: effectiveProgressMs.toInt())),
 
 
 
@@ -14554,7 +15125,9 @@ void _showSubtitleSelector() {
 
 
 
-                                                _formatDuration(Duration(milliseconds: _durationMs)),
+                                                widget.isLiveTv
+                                                    ? _formatLiveClock(widget.liveTvChannel?.currentProgram?.endDate) ?? ''
+                                                    : _formatDuration(Duration(milliseconds: _durationMs)),
 
 
 
@@ -14726,11 +15299,9 @@ void _showSubtitleSelector() {
 
 
 
-                                              // Speed button (All platforms - on the left)
+                                              // Speed button (All platforms - on the left, hidden for Live TV)
 
-
-
-                                              _PlayerIconButton(
+                                              if (!widget.isLiveTv) _PlayerIconButton(
 
 
 
@@ -15162,11 +15733,9 @@ void _showSubtitleSelector() {
 
 
 
-                                              // Subtitle button
+                                              // Subtitle button (hidden on Live TV if no subtitles available)
 
-
-
-                                              _PlayerIconButton(
+                                              if (!widget.isLiveTv || _currentItem.subtitleStreams.isNotEmpty) _PlayerIconButton(
 
 
 
@@ -15218,7 +15787,9 @@ void _showSubtitleSelector() {
 
 
 
-                                                onRight: () => _qualityBtnFocusNode.requestFocus(),
+                                                onRight: () => widget.isLiveTv
+                                                    ? _seriesBtnFocusNode.requestFocus()
+                                                    : _qualityBtnFocusNode.requestFocus(),
 
 
 
@@ -15254,7 +15825,7 @@ void _showSubtitleSelector() {
 
 
 
-                                              if (!_isLocalDownloaded) _PlayerIconButton(
+                                              if (!_isLocalDownloaded && !widget.isLiveTv) _PlayerIconButton(
 
 
 
@@ -15426,7 +15997,7 @@ void _showSubtitleSelector() {
 
                                                   onLeft: () => _fullscreenBtnFocusNode.requestFocus(),
 
-                                                  onRight: (_currentItem.isEpisode && _currentItem.grandparentRatingKey != null)
+                                                  onRight: (widget.isLiveTv || (_currentItem.isEpisode && _currentItem.grandparentRatingKey != null))
 
                                                       ? () => _seriesBtnFocusNode.requestFocus()
 
@@ -15462,7 +16033,33 @@ void _showSubtitleSelector() {
 
 
 
-                                        if (_currentItem.isEpisode && _currentItem.grandparentRatingKey != null)
+                                        if (widget.isLiveTv)
+                                          Positioned(
+                                            right: 0,
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                if (widget.liveTvSupportsDvr) ...[
+                                                  ElevatedButton.icon(
+                                                    style: ElevatedButton.styleFrom(
+                                                      backgroundColor: Colors.redAccent,
+                                                      foregroundColor: Colors.white,
+                                                    ),
+                                                    onPressed: _recordLiveTv,
+                                                    icon: const Icon(Icons.fiber_manual_record_rounded, size: 16),
+                                                    label: const Text('Record', style: TextStyle(fontWeight: FontWeight.bold)),
+                                                  ),
+                                                  const SizedBox(width: 10),
+                                                ],
+                                                _GoToSeriesButton(
+                                                  focusNode: _seriesBtnFocusNode,
+                                                  label: 'Go to Guide',
+                                                  onPressed: _goToGuide,
+                                                ),
+                                              ],
+                                            ),
+                                          )
+                                        else if (_currentItem.isEpisode && _currentItem.grandparentRatingKey != null)
 
 
 
@@ -17673,6 +18270,7 @@ class _GoToSeriesButton extends StatefulWidget {
 
 
   final VoidCallback? onFocus;
+  final String label;
 
 
 
@@ -17689,6 +18287,8 @@ class _GoToSeriesButton extends StatefulWidget {
 
 
     required this.onPressed,
+
+    this.label = 'Go to series',
 
 
 
@@ -18188,7 +18788,7 @@ class _GoToSeriesButtonState extends State<_GoToSeriesButton> {
 
 
 
-                  'Go to series',
+                  widget.label,
 
 
 

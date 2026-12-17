@@ -334,6 +334,10 @@ class PlexMediaService {
 
         forceAudioTranscode: forceAudioTranscode,
 
+        subtitleStreamId: subtitleStreamId,
+
+        burnSubtitles: burnSubtitles,
+
         playSessionId: playSessionId,
 
       );
@@ -391,8 +395,9 @@ class PlexMediaService {
       'subtitles': burnSubtitles ? 'burn' : 'none',
 
       if (burnSubtitles && subtitleStreamId != null && subtitleStreamId.isNotEmpty)
-
-        'subtitleStreamID': subtitleStreamId,
+        'subtitleStreamID': subtitleStreamId
+      else if (!burnSubtitles)
+        'subtitleStreamID': '0',
 
       'copyts': '0',
 
@@ -408,7 +413,8 @@ class PlexMediaService {
         'X-Plex-Client-Profile-Extra':
             'add-limitation(scope=videoCodec&scopeName=*&type=upperBound&name=video.width&value=4096&replace=true)'
             '+add-limitation(scope=videoCodec&scopeName=*&type=upperBound&name=video.height&value=2160&replace=true)'
-            '+add-transcode-target-codec(type=videoProfile&context=streaming&protocol=hls&videoCodec=hevc)',
+            '+add-transcode-target-codec(type=videoProfile&context=streaming&protocol=hls&videoCodec=hevc)'
+            '+add-transcode-target(type=videoProfile&context=streaming&protocol=hls&container=mp4&videoCodec=hevc&audioCodec=aac,ac3,eac3&replace=true)',
 
       'X-Plex-Client-Identifier': clientId,
 
@@ -438,6 +444,18 @@ class PlexMediaService {
 
     return '$baseUrl/video/:/transcode/universal/start.m3u8?$queryString';
 
+  }
+
+  Future<void> prepareTranscodeDecision(String transcodeUrl) async {
+    if (server.isJellyfin) return;
+    if (!transcodeUrl.contains('/video/:/transcode/universal/start.m3u8')) return;
+    try {
+      final decisionUrl = transcodeUrl.replaceFirst(
+        '/video/:/transcode/universal/start.m3u8',
+        '/video/:/transcode/universal/decision',
+      );
+      await _client.get(Uri.parse(decisionUrl), headers: _headers).timeout(const Duration(seconds: 4));
+    } catch (_) {}
   }
 
 

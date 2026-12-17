@@ -8,6 +8,7 @@ import '../models/plex_media_item.dart';
 
 import '../models/plex_server.dart';
 
+import '../models/live_tv_models.dart';
 import '../models/subtitle_search_result.dart';
 
 import 'jellyfin_auth_service.dart';
@@ -2075,6 +2076,10 @@ class JellyfinMediaService {
 
     bool forceAudioTranscode = false,
 
+    bool burnSubtitles = false,
+
+    String? subtitleStreamId,
+
     String? playSessionId,
 
   }) {
@@ -2102,6 +2107,10 @@ class JellyfinMediaService {
       'breakOnNonKeyFrames=true',
       'minSegments=1',
       'segmentContainer=ts',
+      if (!burnSubtitles) 'SubtitleMethod=Drop',
+      if (!burnSubtitles) 'SubtitleStreamIndex=-1',
+      if (burnSubtitles && subtitleStreamId != null && subtitleStreamId.isNotEmpty) 'SubtitleMethod=Encode',
+      if (burnSubtitles && subtitleStreamId != null && subtitleStreamId.isNotEmpty) 'SubtitleStreamIndex=$subtitleStreamId',
     ];
 
     // HLS master playlist handles seeking client-side via player seekTo
@@ -2611,6 +2620,190 @@ class JellyfinMediaService {
 
     }
 
+  }
+
+  Future<bool> hasLiveTvAccess() async {
+    try {
+      final url = Uri.parse('$baseUrl/LiveTv/Channels?UserId=$userId&Limit=1');
+      final response = await _client.get(url, headers: _headers).timeout(const Duration(seconds: 5));
+      if (response.statusCode != 200) return false;
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final items = data['Items'] as List<dynamic>? ?? [];
+      return items.isNotEmpty;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<bool> hasDvrSupport() async {
+    try {
+      final userUrl = Uri.parse('$baseUrl/Users/$userId');
+      final userResp = await _client.get(userUrl, headers: _headers).timeout(const Duration(seconds: 5));
+      if (userResp.statusCode != 200) return false;
+      final userData = jsonDecode(userResp.body) as Map<String, dynamic>;
+      final policy = userData['Policy'] as Map<String, dynamic>?;
+      if (policy?['EnableLiveTvManagement'] != true) return false;
+
+      final infoUrl = Uri.parse('$baseUrl/LiveTv/Info');
+      final infoResp = await _client.get(infoUrl, headers: _headers).timeout(const Duration(seconds: 5));
+      if (infoResp.statusCode != 200) return false;
+      final infoData = jsonDecode(infoResp.body) as Map<String, dynamic>;
+      return infoData['IsEnabled'] == true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<List<LiveTvChannel>> getLiveTvChannels() async {
+    try {
+      final url = Uri.parse('$baseUrl/LiveTv/Channels?UserId=$userId&AddCurrentProgram=true&EnableImageTypes=Primary');
+      final response = await _client.get(url, headers: _headers).timeout(const Duration(seconds: 10));
+      if (response.statusCode != 200) return [];
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final items = data['Items'] as List<dynamic>? ?? [];
+      return items.whereType<Map<String, dynamic>>().map((c) {
+        final id = c['Id']?.toString() ?? '';
+        final name = c['Name']?.toString() ?? 'Channel';
+        final number = c['ChannelNumber']?.toString() ?? c['Number']?.toString() ?? '';
+        final imgUrl = '$baseUrl/Items/$id/Images/Primary?maxWidth=200&api_key=${Uri.encodeComponent(token)}';
+        final curProgJson = c['CurrentProgram'] as Map<String, dynamic>?;
+        return LiveTvChannel(
+          id: id,
+          name: name,
+          number: number,
+          imageUrl: imgUrl,
+          server: server,
+          currentProgram: curProgJson != null ? _parseLiveTvProgram(curProgJson, id) : null,
+        );
+      }).where((c) => c.id.isNotEmpty).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<List<LiveTvProgram>> getLiveTvPrograms() async {
+    try {
+      final now = DateTime.now().toUtc();
+      final end = now.add(const Duration(hours: 6));
+      final url = Uri.parse(
+        '$baseUrl/LiveTv/Programs?UserId=$userId'
+        '&MinEndDate=${Uri.encodeComponent(now.toIso8601String())}'
+        '&MaxStartDate=${Uri.encodeComponent(end.toIso8601String())}'
+        '&EnableImages=false',
+      );
+      final response = await _client.get(url, headers: _headers).timeout(const Duration(seconds: 12));
+      if (response.statusCode != 200) return [];
+      final data = jsonDecode(response.body) as Map<String, dynamic>;
+      final items = data['Items'] as List<dynamic>? ?? [];
+      return items.whereType<Map<String, dynamic>>().map((p) {
+        final chId = p['ChannelId']?.toString() ?? '';
+        return _parseLiveTvProgram(p, chId);
+      }).where((p) => p.id.isNotEmpty && p.channelId.isNotEmpty).toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<bool> scheduleRecording(String programId) async {
+    try {
+      final defUrl = Uri.parse('$baseUrl/LiveTv/Timers/Defaults?programId=${Uri.encodeComponent(programId)}');
+      final defResp = await _client.get(defUrl, headers: _headers).timeout(const Duration(seconds: 8));
+      if (defResp.statusCode != 200) return false;
+      final createUrl = Uri.parse('$baseUrl/LiveTv/Timers');
+      final createResp = await _client.post(
+        createUrl,
+        headers: {..._headers, 'Content-Type': 'application/json'},
+        body: defResp.body,
+      ).timeout(const Duration(seconds: 8));
+      return createResp.statusCode == 200 || createResp.statusCode == 204;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<({String? url, String? liveStreamId})> getLiveTvStreamInfo(String channelId) async {
+    try {
+      final url = Uri.parse('$baseUrl/Items/$channelId/PlaybackInfo?UserId=$userId');
+      final body = jsonEncode({
+        'UserId': userId,
+        'AutoOpenLiveStream': true,
+        'EnableDirectPlay': true,
+        'EnableDirectStream': true,
+        'EnableTranscoding': true,
+        'DeviceProfile': {
+          'MaxStreamingBitrate': 40000000,
+          'DirectPlayProfiles': [
+            {'Container': 'ts,mpegts,mp4,mkv', 'Type': 'Video'},
+          ],
+          'TranscodingProfiles': [
+            {
+              'Container': 'ts',
+              'Type': 'Video',
+              'AudioCodec': 'aac,ac3,mp3',
+              'VideoCodec': 'h264',
+              'Protocol': 'hls',
+              'Context': 'Streaming',
+            }
+          ],
+        },
+      });
+      final resp = await _client.post(
+        url,
+        headers: {..._headers, 'Content-Type': 'application/json'},
+        body: body,
+      ).timeout(const Duration(seconds: 15));
+      if (resp.statusCode != 200) return (url: buildLiveTvStreamUrl(channelId), liveStreamId: null);
+      final data = jsonDecode(resp.body) as Map<String, dynamic>;
+      final sources = data['MediaSources'] as List<dynamic>? ?? [];
+      if (sources.isNotEmpty) {
+        final ms = sources.first as Map<String, dynamic>;
+        final liveStreamId = ms['LiveStreamId']?.toString();
+        final transcodeUrl = ms['TranscodingUrl']?.toString();
+        if (transcodeUrl != null && transcodeUrl.isNotEmpty) {
+          final full = transcodeUrl.startsWith('http') ? transcodeUrl : '$baseUrl$transcodeUrl';
+          return (url: full, liveStreamId: liveStreamId);
+        }
+        final msId = ms['Id']?.toString() ?? channelId;
+        final liveParam = (liveStreamId != null && liveStreamId.isNotEmpty)
+            ? '&LiveStreamId=${Uri.encodeComponent(liveStreamId)}'
+            : '';
+        return (
+          url: '$baseUrl/Videos/$channelId/stream?static=true&MediaSourceId=${Uri.encodeComponent(msId)}$liveParam&api_key=${Uri.encodeComponent(token)}',
+          liveStreamId: liveStreamId,
+        );
+      }
+      return (url: buildLiveTvStreamUrl(channelId), liveStreamId: null);
+    } catch (_) {
+      return (url: buildLiveTvStreamUrl(channelId), liveStreamId: null);
+    }
+  }
+
+  Future<void> closeLiveTvStream(String liveStreamId) async {
+    if (liveStreamId.isEmpty) return;
+    try {
+      final url = Uri.parse('$baseUrl/LiveStreams/Close?liveStreamId=${Uri.encodeComponent(liveStreamId)}');
+      await _client.post(url, headers: _headers).timeout(const Duration(seconds: 5));
+    } catch (_) {}
+  }
+
+  Future<String?> getLiveTvStreamUrl(String channelId) async {
+    final info = await getLiveTvStreamInfo(channelId);
+    return info.url;
+  }
+
+  String buildLiveTvStreamUrl(String channelId) {
+    return '$baseUrl/Videos/$channelId/live.m3u8?api_key=${Uri.encodeComponent(token)}';
+  }
+
+  LiveTvProgram _parseLiveTvProgram(Map<String, dynamic> p, String channelId) {
+    return LiveTvProgram(
+      id: p['Id']?.toString() ?? '',
+      channelId: channelId,
+      name: p['Name']?.toString() ?? 'Program',
+      overview: p['Overview']?.toString() ?? '',
+      startDate: DateTime.tryParse(p['StartDate']?.toString() ?? ''),
+      endDate: DateTime.tryParse(p['EndDate']?.toString() ?? ''),
+    );
   }
 
 }

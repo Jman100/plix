@@ -13,10 +13,13 @@ import '../app_theme.dart';
 import '../models/plex_library.dart';
 import '../models/plex_server.dart';
 import '../services/plix_device_helper.dart';
+import '../services/watch_together_service.dart';
 
 enum NavDestination {
   home,
   watchlist,
+  watchTogether,
+  liveTv,
   requests,
   downloads,
   search,
@@ -47,6 +50,8 @@ class SidebarNav extends StatefulWidget {
   final VoidCallback? onOpenProfiles;
   final VoidCallback? onEditProfile;
   final bool showRequests;
+  final bool showLiveTv;
+  final bool showWatchTogether;
 
   const SidebarNav({
     super.key,
@@ -69,6 +74,8 @@ class SidebarNav extends StatefulWidget {
     this.onOpenProfiles,
     this.onEditProfile,
     this.showRequests = false,
+    this.showLiveTv = false,
+    this.showWatchTogether = false,
   });
 
   @override
@@ -91,6 +98,8 @@ class SidebarNavState extends State<SidebarNav> {
   final FocusNode _searchFocusNode = FocusNode();
   final FocusNode _watchlistFocusNode = FocusNode();
   final FocusNode _requestsFocusNode = FocusNode();
+  final FocusNode _liveTvFocusNode = FocusNode();
+  final FocusNode _watchTogetherFocusNode = FocusNode();
   final FocusNode _downloadsFocusNode = FocusNode();
   FocusNode get _aboveLibrariesFocusNode {
     if (!PlixDeviceHelper.isTelevision) {
@@ -295,6 +304,8 @@ class SidebarNavState extends State<SidebarNav> {
     _searchFocusNode.dispose();
     _watchlistFocusNode.dispose();
     _requestsFocusNode.dispose();
+    _liveTvFocusNode.dispose();
+    _watchTogetherFocusNode.dispose();
     _downloadsFocusNode.dispose();
     _settingsFocusNode.dispose();
     _switchServerFocusNode.dispose();
@@ -1143,6 +1154,14 @@ class SidebarNavState extends State<SidebarNav> {
                     isExpanded: effectiveExpanded,
                     onUp: () => _searchFocusNode.requestFocus(),
                     onDown: () {
+                      if (widget.showWatchTogether) {
+                        _watchTogetherFocusNode.requestFocus();
+                        return;
+                      }
+                      if (widget.showLiveTv) {
+                        _liveTvFocusNode.requestFocus();
+                        return;
+                      }
                       if (widget.showRequests) {
                         _requestsFocusNode.requestFocus();
                         return;
@@ -1165,6 +1184,80 @@ class SidebarNavState extends State<SidebarNav> {
                     onTap: () => widget.onDestinationSelected(NavDestination.watchlist),
                   ),
 
+                  if (widget.showWatchTogether)
+                    ValueListenableBuilder<int>(
+                      valueListenable: WatchTogetherService.instance.unacknowledgedInviteCount,
+                      builder: (context, inviteCount, _) {
+                        return _NavItem(
+                          focusNode: _watchTogetherFocusNode,
+                          icon: Icons.groups_rounded,
+                          label: 'Watch Together',
+                          badgeCount: inviteCount,
+                          isSelected: widget.activeDestination == NavDestination.watchTogether,
+                          isExpanded: effectiveExpanded,
+                          onUp: () => _watchlistFocusNode.requestFocus(),
+                          onDown: () {
+                            if (widget.showLiveTv) {
+                              _liveTvFocusNode.requestFocus();
+                              return;
+                            }
+                            if (widget.showRequests) {
+                              _requestsFocusNode.requestFocus();
+                              return;
+                            }
+                            if (!PlixDeviceHelper.isTelevision) {
+                              _downloadsFocusNode.requestFocus();
+                              return;
+                            }
+                            if (_orderedLibraries.isNotEmpty) {
+                              if (effectiveExpanded) {
+                                _reorderToggleFocusNode.requestFocus();
+                              } else {
+                                _itemFocusNodes[_orderedLibraries.first.compositeId]?.requestFocus();
+                              }
+                            } else {
+                              _effectiveSettingsFocusNode.requestFocus();
+                            }
+                          },
+                          onNavigateRight: _handleNavigateRight,
+                          onTap: () => widget.onDestinationSelected(NavDestination.watchTogether),
+                        );
+                      },
+                    ),
+
+                  if (widget.showLiveTv)
+                    _NavItem(
+                      focusNode: _liveTvFocusNode,
+                      icon: Icons.live_tv_rounded,
+                      label: 'Live TV',
+                      isSelected: widget.activeDestination == NavDestination.liveTv,
+                      isExpanded: effectiveExpanded,
+                      onUp: () => widget.showWatchTogether
+                          ? _watchTogetherFocusNode.requestFocus()
+                          : _watchlistFocusNode.requestFocus(),
+                      onDown: () {
+                        if (widget.showRequests) {
+                          _requestsFocusNode.requestFocus();
+                          return;
+                        }
+                        if (!PlixDeviceHelper.isTelevision) {
+                          _downloadsFocusNode.requestFocus();
+                          return;
+                        }
+                        if (_orderedLibraries.isNotEmpty) {
+                          if (effectiveExpanded) {
+                            _reorderToggleFocusNode.requestFocus();
+                          } else {
+                            _itemFocusNodes[_orderedLibraries.first.compositeId]?.requestFocus();
+                          }
+                        } else {
+                          _effectiveSettingsFocusNode.requestFocus();
+                        }
+                      },
+                      onNavigateRight: _handleNavigateRight,
+                      onTap: () => widget.onDestinationSelected(NavDestination.liveTv),
+                    ),
+
                   if (widget.showRequests)
                     _NavItem(
                       focusNode: _requestsFocusNode,
@@ -1172,7 +1265,15 @@ class SidebarNavState extends State<SidebarNav> {
                       label: 'Requests',
                       isSelected: widget.activeDestination == NavDestination.requests,
                       isExpanded: effectiveExpanded,
-                      onUp: () => _watchlistFocusNode.requestFocus(),
+                      onUp: () {
+                        if (widget.showLiveTv) {
+                          _liveTvFocusNode.requestFocus();
+                        } else if (widget.showWatchTogether) {
+                          _watchTogetherFocusNode.requestFocus();
+                        } else {
+                          _watchlistFocusNode.requestFocus();
+                        }
+                      },
                       onDown: () {
                         if (!PlixDeviceHelper.isTelevision) {
                           _downloadsFocusNode.requestFocus();
@@ -1518,6 +1619,7 @@ class _NavItem extends StatefulWidget {
   final VoidCallback? onUp;
   final VoidCallback? onDown;
   final ValueChanged<bool>? onFocusChange;
+  final int badgeCount;
 
   const _NavItem({
     super.key,
@@ -1527,6 +1629,7 @@ class _NavItem extends StatefulWidget {
     required this.isSelected,
     required this.isExpanded,
     this.isReorderMode = false,
+    this.badgeCount = 0,
     this.isReorderPicked = false,
     this.isOffline = false,
     this.trailing,
@@ -1554,6 +1657,45 @@ class _NavItemState extends State<_NavItem> {
     _focusNode = widget.focusNode ?? FocusNode();
     _isFocused = _focusNode.hasFocus;
     _focusNode.addListener(_handleFocusChange);
+  }
+
+  Widget _buildNavIcon(Color fgColor) {
+    final iconWidget = Icon(
+      widget.icon,
+      size: 22,
+      color: fgColor,
+    );
+    if (widget.badgeCount <= 0) return iconWidget;
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        iconWidget,
+        Positioned(
+          top: -6,
+          right: -7,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+            constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+            decoration: BoxDecoration(
+              color: Colors.redAccent,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: PlixTheme.background, width: 1.5),
+            ),
+            child: Center(
+              child: Text(
+                widget.badgeCount > 9 ? '9+' : '${widget.badgeCount}',
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 9,
+                  fontWeight: FontWeight.bold,
+                  height: 1.1,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   void _handleFocusChange() {
@@ -1758,11 +1900,7 @@ class _NavItemState extends State<_NavItem> {
                                 children: [
                                   Opacity(
                                     opacity: widget.isOffline && !isHighlighted ? 0.4 : 1.0,
-                                    child: Icon(
-                                      widget.icon,
-                                      size: 22,
-                                      color: fgColor,
-                                    ),
+                                    child: _buildNavIcon(fgColor),
                                   ),
                                   const SizedBox(width: 14),
                                   Expanded(
@@ -1813,11 +1951,7 @@ class _NavItemState extends State<_NavItem> {
                         : Center(
                             child: Opacity(
                               opacity: widget.isOffline && !isHighlighted ? 0.4 : 1.0,
-                              child: Icon(
-                                widget.icon,
-                                size: 22,
-                                color: fgColor,
-                              ),
+                              child: _buildNavIcon(fgColor),
                             ),
                           ),
                   ),

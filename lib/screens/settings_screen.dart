@@ -21,6 +21,7 @@ import '../services/plex_server_service.dart';
 import 'favorite_libraries_screen.dart';
 import 'server_select_screen.dart';
 import '../services/seerr_service.dart';
+import '../services/watch_together_service.dart';
 import '../widgets/seerr_dialogs.dart';
 
 class SettingsScreen extends StatefulWidget {
@@ -82,6 +83,12 @@ class _SettingsScreenState extends State<SettingsScreen> {
   final FocusNode _seerrFocusNode = FocusNode();
   final FocusNode _requestsToggleFocusNode = FocusNode();
   bool _enableMediaRequests = false;
+  final FocusNode _hideWatchTogetherFocusNode = FocusNode();
+  bool _hideWatchTogether = false;
+  final FocusNode _syncCorrectionFocusNode = FocusNode();
+  bool _syncCorrection = true;
+  final FocusNode _speedToSyncFocusNode = FocusNode();
+  bool _speedToSync = true;
   final FocusNode _aboutClientFocusNode = FocusNode();
   final FocusNode _aboutVersionFocusNode = FocusNode();
   final FocusNode _aboutWebsiteFocusNode = FocusNode();
@@ -348,12 +355,34 @@ class _SettingsScreenState extends State<SettingsScreen> {
         _skipAheadSeconds = prefs.getInt(ProfileService.key('skip_ahead_seconds')) ?? prefs.getInt('skip_ahead_seconds') ?? 30;
       });
       final reqEnabled = await SeerrService().isRequestsEnabled();
+      await WatchTogetherService.instance.loadPreferences();
       if (mounted) {
         setState(() {
           _enableMediaRequests = reqEnabled;
+          _hideWatchTogether = WatchTogetherService.instance.hideWatchTogetherNotifier.value;
+          _syncCorrection = WatchTogetherService.instance.syncCorrectionNotifier.value;
+          _speedToSync = WatchTogetherService.instance.speedToSyncNotifier.value;
         });
       }
     }
+  }
+
+  Future<void> _toggleHideWatchTogether([bool? value]) async {
+    final newVal = value ?? !_hideWatchTogether;
+    setState(() => _hideWatchTogether = newVal);
+    await WatchTogetherService.instance.setHideWatchTogether(newVal);
+  }
+
+  Future<void> _toggleSyncCorrection([bool? value]) async {
+    final newVal = value ?? !_syncCorrection;
+    setState(() => _syncCorrection = newVal);
+    await WatchTogetherService.instance.setSyncCorrection(newVal);
+  }
+
+  Future<void> _toggleSpeedToSync([bool? value]) async {
+    final newVal = value ?? !_speedToSync;
+    setState(() => _speedToSync = newVal);
+    await WatchTogetherService.instance.setSpeedToSync(newVal);
   }
 
   Future<void> _toggleMediaRequests([bool? value]) async {
@@ -873,6 +902,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _manageLibrariesFocusNode.dispose();
     _seerrFocusNode.dispose();
     _requestsToggleFocusNode.dispose();
+    _hideWatchTogetherFocusNode.dispose();
+    _syncCorrectionFocusNode.dispose();
+    _speedToSyncFocusNode.dispose();
     _matchFrameRateFocusNode.dispose();
     _aboutClientFocusNode.dispose();
     _aboutVersionFocusNode.dispose();
@@ -1356,13 +1388,67 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _SettingsActionTile(
                     focusNode: _checkUpdateBtnFocusNode,
                     onUp: () => _autoUpdateFocusNode.requestFocus(),
-                    onDown: () => _aboutVersionFocusNode.requestFocus(),
+                    onDown: () => _hideWatchTogetherFocusNode.requestFocus(),
                     title: 'Check for Updates',
                     subtitle: 'Check for an updated version from update server',
                     trailing: _isCheckingUpdate ? 'Checking...' : 'Check Now',
                     isLoading: _isCheckingUpdate,
                     isInteractive: true,
                     onTap: _manualCheckForUpdates,
+                  ),
+
+                  const SizedBox(height: 28),
+                  Divider(color: PlixTheme.cardBorder),
+                  const SizedBox(height: 20),
+
+                  // Section: Watch Together
+                  Row(
+                    children: [
+                      Icon(Icons.groups_rounded, color: PlixTheme.plexGold, size: 22),
+                      const SizedBox(width: 10),
+                      const Text(
+                        'Watch Together',
+                        style: TextStyle(
+                          color: PlixTheme.textPrimary,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+
+                  _SettingsActionTile(
+                    focusNode: _hideWatchTogetherFocusNode,
+                    onUp: () => _checkUpdateBtnFocusNode.requestFocus(),
+                    onDown: () => _syncCorrectionFocusNode.requestFocus(),
+                    title: 'Hide Watch Together',
+                    subtitle: 'Hide Watch Together from the navigation sidebar',
+                    trailing: _hideWatchTogether ? 'Hidden' : 'Shown',
+                    isInteractive: true,
+                    onTap: () => _toggleHideWatchTogether(!_hideWatchTogether),
+                  ),
+                  const SizedBox(height: 10),
+                  _SettingsActionTile(
+                    focusNode: _syncCorrectionFocusNode,
+                    onUp: () => _hideWatchTogetherFocusNode.requestFocus(),
+                    onDown: () => _speedToSyncFocusNode.requestFocus(),
+                    title: 'Sync Correction',
+                    subtitle: 'Automatically correct playback drift during Watch Together sessions',
+                    trailing: _syncCorrection ? 'Enabled' : 'Disabled',
+                    isInteractive: true,
+                    onTap: () => _toggleSyncCorrection(!_syncCorrection),
+                  ),
+                  const SizedBox(height: 10),
+                  _SettingsActionTile(
+                    focusNode: _speedToSyncFocusNode,
+                    onUp: () => _syncCorrectionFocusNode.requestFocus(),
+                    onDown: () => _aboutVersionFocusNode.requestFocus(),
+                    title: 'Speed to Sync',
+                    subtitle: 'Briefly adjust playback speed to catch up smoothly instead of seeking',
+                    trailing: _speedToSync ? 'Enabled' : 'Disabled',
+                    isInteractive: true,
+                    onTap: () => _toggleSpeedToSync(!_speedToSync),
                   ),
 
                   const SizedBox(height: 28),
@@ -1388,7 +1474,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                   _SettingsActionTile(
                     focusNode: _aboutVersionFocusNode,
-                    onUp: () => _checkUpdateBtnFocusNode.requestFocus(),
+                    onUp: () => _speedToSyncFocusNode.requestFocus(),
                     onDown: () => _aboutClientFocusNode.requestFocus(),
                     title: 'App Version',
                     subtitle: Platform.isWindows

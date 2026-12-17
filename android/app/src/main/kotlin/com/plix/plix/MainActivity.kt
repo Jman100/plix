@@ -1268,9 +1268,16 @@ class MainActivity: FlutterActivity() {
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
+                    val rootCause = generateSequence<Throwable>(error.cause) { it.cause }.lastOrNull()
+                    val detail = if (rootCause != null) {
+                        val msg = rootCause.message?.takeIf { it.isNotBlank() } ?: rootCause.javaClass.simpleName
+                        "${error.message ?: error.errorCodeName} (${error.errorCodeName}: $msg)"
+                    } else {
+                        "${error.message ?: "Playback error"} (${error.errorCodeName})"
+                    }
                     mainHandler.post {
                         nativePlayerChannel?.invokeMethod("onBufferingChanged", mapOf("isBuffering" to false))
-                        nativePlayerChannel?.invokeMethod("onPlayerError", mapOf("error" to (error.message ?: error.errorCodeName)))
+                        nativePlayerChannel?.invokeMethod("onPlayerError", mapOf("error" to detail))
                     }
                 }
 

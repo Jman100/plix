@@ -29,10 +29,14 @@ import '../services/native_player_service.dart';
 import 'player_screen.dart';
 import 'recently_added_screen.dart';
 import 'requests_screen.dart';
+import '../services/watch_together_service.dart';
 import 'search_screen.dart';
 import 'server_select_screen.dart';
 import 'settings_screen.dart';
 import 'watchlist_screen.dart';
+import 'watch_together_lobby_screen.dart';
+import 'live_tv_screen.dart';
+import '../services/jellyfin_media_service.dart';
 import 'downloads_screen.dart';
 import '../services/download_service.dart';
 import '../services/plix_device_helper.dart';
@@ -333,6 +337,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _isUpdateDialogOpen = false;
   bool _isWelcomeTourOpen = false;
   bool _showRequests = false;
+  Set<String> _favoritedServerIds = {};
+  bool _hasLiveTv = false;
 
   Future<void> _checkRequestsAvailability() async {
     try {
@@ -358,6 +364,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (mounted) {
         setState(() => _showRequests = hasUrl);
       }
+      _checkLiveTvAccess();
     } catch (_) {}
   }
 
@@ -737,6 +744,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           relevantServerIds.add(serverId);
         }
       }
+      _favoritedServerIds = relevantServerIds;
 
       // Only block Home loading on servers that actually have favorited libraries
       List<PlexServer> activeServers = relevantServerIds.isEmpty
@@ -1632,6 +1640,58 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
+  Future<void> _checkLiveTvAccess() async {
+    final servers = _allServers.isNotEmpty ? _allServers : [widget.server];
+    final jfServers = servers.where((s) => s.isJellyfin).toList();
+    if (jfServers.isEmpty) {
+      if (mounted && _hasLiveTv) setState(() => _hasLiveTv = false);
+      return;
+    }
+    bool anyLiveTv = false;
+    for (final srv in jfServers) {
+      if (await JellyfinMediaService(server: srv).hasLiveTvAccess()) {
+        anyLiveTv = true;
+        break;
+      }
+    }
+    if (mounted && _hasLiveTv != anyLiveTv) {
+      setState(() => _hasLiveTv = anyLiveTv);
+    }
+  }
+
+  void _openWatchTogether() {
+    NativePlayerService().stop();
+    final servers = _allServers.isNotEmpty ? _allServers : [widget.server];
+    final plexServer = servers.firstWhere((s) => !s.isJellyfin, orElse: () => widget.server);
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => WatchTogetherLobbyScreen(
+          server: plexServer,
+          clientId: _clientId,
+          allServers: servers,
+          favoritedServerIds: _favoritedServerIds,
+        ),
+      ),
+    );
+  }
+
+  void _openLiveTv() {
+    NativePlayerService().stop();
+    final servers = _allServers.isNotEmpty ? _allServers : [widget.server];
+    final jfServers = servers.where((s) => s.isJellyfin).toList();
+    if (jfServers.isEmpty) return;
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => LiveTvScreen(
+          jellyfinServers: jfServers,
+          clientId: _clientId,
+        ),
+      ),
+    ).then((_) {
+      if (mounted) _refreshContinueWatching(forceFocusFirst: false);
+    });
+  }
+
   void _openWatchlist() {
     NativePlayerService().stop();
     Navigator.of(context).push(
@@ -1789,6 +1849,76 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ),
               ),
             ),
+          ValueListenableBuilder<bool>(
+            valueListenable: WatchTogetherService.instance.hideWatchTogetherNotifier,
+            builder: (context, hideWt, _) {
+              final servers = _allServers.isNotEmpty ? _allServers : [widget.server];
+              final hasActiveFavoritedServer = _favoritedServerIds.isEmpty
+                  ? servers.isNotEmpty
+                  : servers.any((s) => _favoritedServerIds.contains(s.clientIdentifier));
+              if (!hasActiveFavoritedServer || hideWt) return const SizedBox.shrink();
+              return Padding(
+                padding: const EdgeInsets.only(left: 8),
+                child: ValueListenableBuilder<int>(
+                  valueListenable: WatchTogetherService.instance.unacknowledgedInviteCount,
+                  builder: (context, inviteCount, _) {
+                    return Stack(
+                      clipBehavior: Clip.none,
+                      children: [
+                        InkWell(
+                          onTap: _openWatchTogether,
+                          borderRadius: BorderRadius.circular(20),
+                          child: Container(
+                            padding: const EdgeInsets.all(6),
+                            decoration: BoxDecoration(
+                              color: PlixTheme.surface,
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: inviteCount > 0 ? PlixTheme.plexGold : PlixTheme.cardBorder,
+                                width: 1.0,
+                              ),
+                            ),
+                            child: Icon(
+                              Icons.groups_rounded,
+                              size: 16,
+                              color: PlixTheme.plexGold,
+                            ),
+                          ),
+                        ),
+                        if (inviteCount > 0)
+                          Positioned(
+                            top: -4,
+                            right: -4,
+                            child: IgnorePointer(
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                constraints: const BoxConstraints(minWidth: 16, minHeight: 16),
+                                decoration: BoxDecoration(
+                                  color: Colors.redAccent,
+                                  borderRadius: BorderRadius.circular(10),
+                                  border: Border.all(color: PlixTheme.background, width: 1.5),
+                                ),
+                                child: Center(
+                                  child: Text(
+                                    inviteCount > 9 ? '9+' : '$inviteCount',
+                                    style: const TextStyle(
+                                      color: Colors.white,
+                                      fontSize: 9,
+                                      fontWeight: FontWeight.bold,
+                                      height: 1.1,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    );
+                  },
+                ),
+              );
+            },
+          ),
           const SizedBox(width: 8),
           ListenableBuilder(
             listenable: DownloadService.instance,
@@ -2887,6 +3017,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     onOpenProfiles: _openProfilesScreen,
                     onEditProfile: _openEditProfile,
                     showRequests: _showRequests,
+                    showLiveTv: _hasLiveTv,
+                    showWatchTogether: (_favoritedServerIds.isEmpty
+                            ? (_allServers.isNotEmpty ? _allServers : [widget.server]).isNotEmpty
+                            : (_allServers.isNotEmpty ? _allServers : [widget.server])
+                                .any((s) => _favoritedServerIds.contains(s.clientIdentifier))) &&
+                        !WatchTogetherService.instance.hideWatchTogetherNotifier.value,
                     onDestinationSelected: (dest) {
                       if (dest == NavDestination.home) {
                         _refreshContinueWatching(forceFocusFirst: false);
@@ -2906,6 +3042,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         _openSearch();
                       } else if (dest == NavDestination.watchlist) {
                         _openWatchlist();
+                      } else if (dest == NavDestination.watchTogether) {
+                        _openWatchTogether();
+                      } else if (dest == NavDestination.liveTv) {
+                        _openLiveTv();
                       } else if (dest == NavDestination.requests) {
                         _openRequests();
                       } else if (dest == NavDestination.downloads) {

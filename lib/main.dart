@@ -3,6 +3,7 @@ import 'services/download_service.dart';
 import 'services/custom_avatar_service.dart';
 import 'services/iphone_duo_service.dart';
 import 'services/ratings_service.dart';
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -20,6 +21,7 @@ import 'services/plix_image_cache.dart';
 import 'services/profile_service.dart';
 import 'services/tv_sound_service.dart';
 import 'services/update_service.dart';
+import 'services/watch_together_service.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -128,15 +130,94 @@ class _SystemUiOrientationWatcher extends StatefulWidget {
 class _SystemUiOrientationWatcherState extends State<_SystemUiOrientationWatcher> with WidgetsBindingObserver {
   Orientation? _lastOrientation;
   bool _wasBackgrounded = false;
+  OverlayEntry? _inviteOverlayEntry;
+  Timer? _inviteToastTimer;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _initWatchTogetherMonitor();
+  }
+
+  Future<void> _initWatchTogetherMonitor() async {
+    await WatchTogetherService.instance.loadPreferences();
+    final clientId = await widget.authService.getClientIdentifier();
+    WatchTogetherService.instance.startInvitePolling(
+      clientId: clientId,
+      onNewInvite: (room) {
+        if (!mounted) return;
+        _showWatchTogetherInviteToast(room.title);
+      },
+    );
+  }
+
+  void _showWatchTogetherInviteToast(String roomTitle) {
+    _inviteToastTimer?.cancel();
+    _inviteOverlayEntry?.remove();
+    _inviteOverlayEntry = null;
+    final overlay = PlixApp.navigatorKey.currentState?.overlay;
+    if (overlay == null) return;
+    final entry = OverlayEntry(
+      builder: (_) => Positioned(
+        top: 28,
+        left: 24,
+        right: 24,
+        child: Center(
+          child: IgnorePointer(
+            child: Material(
+              color: Colors.transparent,
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                decoration: BoxDecoration(
+                  color: Colors.black.withOpacity(0.9),
+                  borderRadius: BorderRadius.circular(22),
+                  border: Border.all(color: PlixTheme.plexGold, width: 1.5),
+                  boxShadow: [
+                    BoxShadow(
+                      color: PlixTheme.plexGold.withOpacity(0.3),
+                      blurRadius: 12,
+                    ),
+                  ],
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(Icons.groups_rounded, size: 18, color: PlixTheme.plexGold),
+                    const SizedBox(width: 10),
+                    Flexible(
+                      child: Text(
+                        'Watch Together invite: $roomTitle',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    _inviteOverlayEntry = entry;
+    overlay.insert(entry);
+    _inviteToastTimer = Timer(const Duration(seconds: 4), () {
+      _inviteOverlayEntry?.remove();
+      _inviteOverlayEntry = null;
+    });
   }
 
   @override
   void dispose() {
+    _inviteToastTimer?.cancel();
+    _inviteOverlayEntry?.remove();
+    _inviteOverlayEntry = null;
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }

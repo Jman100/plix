@@ -144,8 +144,8 @@ class UpdateService {
   static const String githubReleaseManifestUrl = 'https://github.com/Jman100/plix/releases/latest/download/plix.json';
   static const String customDomainManifestUrl = 'https://plix.jman100.com/plix.json';
   static const String githubApiReleaseUrl = 'https://api.github.com/repos/Jman100/plix/releases/latest';
-  static String _currentVersion = '1.11.5';
-  static int _currentVersionCode = 64;
+  static String _currentVersion = '2.0.0';
+  static int _currentVersionCode = 65;
 
   static String get currentVersion => _currentVersion;
   static int get currentVersionCode => _currentVersionCode;

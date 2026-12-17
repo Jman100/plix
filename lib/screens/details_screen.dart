@@ -25,7 +25,9 @@ import '../widgets/plix_bottom_nav.dart';
 import '../services/plix_device_helper.dart';
 import '../services/native_player_service.dart';
 import 'person_screen.dart';
+import '../services/jellyfin_syncplay_service.dart';
 import 'player_screen.dart';
+import 'watch_together_lobby_screen.dart';
 import '../widgets/download_button.dart';
 import '../services/download_service.dart';
 import '../services/seerr_service.dart';
@@ -1312,6 +1314,71 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
     );
   }
 
+  Future<void> _openWatchTogether() async {
+    if (widget.server.isJellyfin) {
+      _showToast('Creating Watch Together room...');
+      final group = await JellyfinSyncPlayService.instance.createGroup(
+        server: widget.server,
+        clientId: widget.clientId,
+        groupName: _item.displayTitle,
+      );
+      if (!mounted) return;
+      if (group == null) {
+        _showToast('Could not create Jellyfin SyncPlay group.');
+        return;
+      }
+      final queued = await JellyfinSyncPlayService.instance.setNewQueue(
+        server: widget.server,
+        clientId: widget.clientId,
+        itemId: _item.ratingKey,
+      );
+      if (!mounted) return;
+      if (!queued) {
+        await JellyfinSyncPlayService.instance.leaveGroup(
+          server: widget.server,
+          clientId: widget.clientId,
+        );
+        _showToast('Could not queue media for SyncPlay.');
+        return;
+      }
+      final session = JellyfinSyncPlaySession(
+        server: widget.server,
+        clientId: widget.clientId,
+        groupId: group.groupId,
+      );
+      try {
+        await session.connect();
+      } catch (_) {}
+      if (!mounted) {
+        session.dispose();
+        return;
+      }
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => PlayerScreen(
+            item: _item,
+            server: widget.server,
+            clientId: widget.clientId,
+            jellyfinSyncPlayGroup: group,
+            jellyfinSyncPlaySession: session,
+            jellyfinSyncPlayCreatedNow: true,
+          ),
+        ),
+      );
+      return;
+    }
+
+    Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => WatchTogetherLobbyScreen(
+          server: widget.server,
+          clientId: widget.clientId,
+          initialItem: _item,
+        ),
+      ),
+    );
+  }
+
   Future<void> _toggleWatchlist() async {
     if (_isUpdatingWatchlist) return;
     setState(() {
@@ -1678,6 +1745,17 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
                     onPressed: _toggleWatched,
                   ),
                 ),
+              if (_item.isMovie || _item.isEpisode)
+                Expanded(
+                  child: PlixButton(
+                    isPrimary: false,
+                    fontSize: buttonFontSize,
+                    padding: buttonPadding,
+                    icon: const Icon(Icons.groups_rounded, size: 16),
+                    label: 'Watch Together',
+                    onPressed: _openWatchTogether,
+                  ),
+                ),
               if (widget.server.owned && (_item.isMovie || _item.isEpisode))
                 Expanded(
                   child: PlixButton(
@@ -1900,6 +1978,12 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
                         )
                       : null,
                 ),
+                if (isMovie || isEpisode)
+                  _buildCircleActionButton(
+                    icon: Icons.groups_rounded,
+                    label: 'Together',
+                    onPressed: _openWatchTogether,
+                  ),
                 _buildCircleActionButton(
                   icon: _item.isWatched ? Icons.remove_done_rounded : Icons.check_rounded,
                   iconColor: _item.isWatched ? PlixTheme.plexGold : null,
@@ -1927,17 +2011,20 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
                   ),
               ];
 
-              return Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  for (int i = 0; i < circleButtons.length; i++) ...[
-                    if (i > 0)
-                      SizedBox(
-                        width: circleButtons.length > 5 ? 10 : (circleButtons.length > 4 ? 16 : 22),
-                      ),
-                    circleButtons[i],
+              return FittedBox(
+                fit: BoxFit.scaleDown,
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    for (int i = 0; i < circleButtons.length; i++) ...[
+                      if (i > 0)
+                        SizedBox(
+                          width: circleButtons.length > 5 ? 10 : (circleButtons.length > 4 ? 16 : 22),
+                        ),
+                      circleButtons[i],
+                    ],
                   ],
-                ],
+                ),
               );
             },
           ),
@@ -2380,6 +2467,27 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
         onPressed: _toggleWatchlist,
       ),
     ));
+
+    if (_item.isMovie || _item.isEpisode) {
+      final fnWatchTogether = getRow1Node(row1Specs.length);
+      row1Specs.add(_TvActionBtnSpec(
+        focusNode: fnWatchTogether,
+        builder: ({required onUp, required onDown, required onLeft, required onRight, required width}) => PlixButton(
+          focusNode: fnWatchTogether,
+          isPrimary: false,
+          width: width,
+          fontSize: btnFontSize,
+          padding: btnPadding,
+          icon: const Icon(Icons.groups_rounded, size: 16),
+          label: 'Watch Together',
+          onUp: onUp,
+          onDown: onDown,
+          onLeft: onLeft,
+          onRight: onRight,
+          onPressed: _openWatchTogether,
+        ),
+      ));
+    }
 
     // Row 2: Watched, Get Info (owned only), Report Issue, Download
     final fnWatched = getRow2Node(row2Specs.length);
@@ -3087,6 +3195,17 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
                                                  onDown: _focusFirstCast,
                                                  onPressed: _toggleWatchlist,
                                                ),
+                                               if (_item.isMovie || _item.isEpisode)
+                                                 PlixButton(
+                                                   onUp: () => _backButtonFocusNode.requestFocus(),
+                                                   isPrimary: false,
+                                                   fontSize: 12.0,
+                                                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+                                                   icon: const Icon(Icons.groups_rounded, size: 16),
+                                                   label: 'Watch Together',
+                                                   onDown: _focusFirstCast,
+                                                   onPressed: _openWatchTogether,
+                                                 ),
                                                PlixButton(
                                                  onUp: () => _backButtonFocusNode.requestFocus(),
                                                  isPrimary: false,

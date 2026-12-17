@@ -1,6 +1,6 @@
 {
-    "version": "1.11.5",
-    "versionCode": 64,
+    "version": "2.0.0",
+    "versionCode": 65,
     "apkUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_android.apk",
     "apkSha256": "eeb5f14bddaf66cd8d06e6abf351176be9881f32d37d3d40ed1dd89cbad1e4b3",
     "windowsUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_windows.exe",
@@ -12,6 +12,6 @@
     "linuxArchSha256": "984cf041c431f62e76025f585d20373cb05448d5ba9d9509cb1a801a7c5fa943",
     "linuxTarballUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_linux_portable.tar.gz",
     "linuxTarballSha256": "659997e280970a7cff7fabaf2839910fefa85d938d09519f3b5ef703ae4aeb98",
-    "releaseNotes": "- TV Episode Detail Layout: Moved the episode thumbnail to the right aligned with the show logo, placed metadata badges on a single row, expanded the description to full width, and sized action buttons naturally across the row with a 20px max gap for 6 or fewer buttons.\n- Faster Cold-Start & Progressive Home Loading: Added a 1s Splash branding display with parallel initialization, cached-server fast launch, favorited-server-only initial blocking, and per-server progressive row rendering.\n- Continue Watching & Initial TV Focus Fixes: Automatically highlight the first Home item as soon as rows load, and keep the Continue Watching scroll position unchanged when returning from an item unless it was removed.\n- Offline Detection, Watchlist & Multi-Server Fixes: Replaced single-host DNS offline checks with multi-host + network interface checks, added concurrent Watchlist timeouts, and kept offline Jellyfin libraries and multi-server labels visible in the sidebar.\n- Playback & Frame Rate Accuracy: Added PTS-delta frame-rate detection and 2x refresh preference (50/60Hz for 25\u201330fps) for Match Content Frame Rate, accurate Get Info frame rates, and a 500ms startup-stall recovery nudge.\n- App Version Bump: v1.11.5 (versionCode 64)",
-    "releaseDate": "2026-12-02"
+    "releaseNotes": "- Watch Together (Plex & Jellyfin SyncPlay): Added full Watch Together support compatible with official Plex Watch Together rooms and Jellyfin SyncPlay groups, including live room creation, Plex friend invites, shared lobby list with Plex/Jellyfin sections, notification badges, global invite toasts, user action/join/leave toasts, automatic room cleanup on exit, and dedicated Watch Together settings (Hide Watch Together, Sync Correction, and Speed to Sync).\n- Jellyfin Live TV & EPG Guide: Added Live TV sidebar navigation, compact flush TV guide grid with channel numbers and show progress, stream/tuner release on exit, live show overlay with start/end times, and DVR recording support.\n- Mobile & Playback Improvements: Added mobile pinch-to-zoom fullscreen video fill, SDR Only mode for Match Content Frame Rate, accurate 1080i resolution tags in search results, and improved playback/subtitle error reporting.\n- App Version Bump: v2.0.0 (versionCode 65)",
+    "releaseDate": "2026-12-17"
 }
