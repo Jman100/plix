@@ -7,11 +7,11 @@
     "windowsArm64Url": "https://github.com/Jman100/plix/releases/latest/download/plix_windows.exe",
     "windowsSha256": "6c6900841b445698757b85442edf064d1cfc64b7850a66cd17ccf2e2986d807c",
     "linuxUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_linux.deb",
-    "linuxSha256": "cc66da06848cf06f1d9e257f763fb04749ef201c461a4cc459b84033db7c2785",
+    "linuxSha256": "529838f0c9ea64aab4fe77e2769c7d1f7571e5eec6e5b3ea9af6b436dd461901",
     "linuxArchUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_linux_arch.pkg.tar.zst",
-    "linuxArchSha256": "08be5e924ac9e159d32d3341138fa339502e295c019b5a6f8940d059ffc7e8b0",
+    "linuxArchSha256": "28ee307bc0143cd658426b3fd7f0853db0eb947e7df63185e98f3186b020b218",
     "linuxTarballUrl": "https://github.com/Jman100/plix/releases/latest/download/plix_linux_portable.tar.gz",
-    "linuxTarballSha256": "1016c4a7c14af7ef6cffccb2115afa7641698bcad6505c148d1d96da079dce47",
+    "linuxTarballSha256": "26fae6947cc29cf11507e546ecae5b2bb2c67e8ce6aa3d1e358dde9166c82898",
     "releaseNotes": "- First-Time User Setup Wizard: Added full onboarding flow for fresh installs with a Profile Setup tutorial, 'Press Back to save' hint on Appearance & Themes, clearer Plex/Jellyfin server chooser instructions, Favorite Libraries tutorial, a 1-second logo splash before the 3-step Preferences wizard (Seerr Media Requests with multi-server selector, Playback Options, and Appearance & Interface Options), and an interactive unfaded-sidebar Home screen navigation tour on TV (automatically skipped on mobile).\n- Setup & Mobile Polish: Fixed Android TV on-screen keyboard input and left/right cursor arrow handling on the Seerr URL box, improved wrapped server-row D-pad navigation, fixed Appearance row focus highlights, fixed SDR Only frame-rate persistence, switched wizard action buttons to un-filled style for clearer focus, and tailored mobile wizard layout (current-step pill only, wrapped buttons, no touch-screen focus rings).\n- Home, Details & Settings Fixes: Cached Home screen content during background refresh to prevent visual flicker, added initial loading indicator with focus landing on the first Continue Watching item, restored Continue Watching focus after refresh, rebalanced 8-button movie details layout into 4x4 on TV, moved App Updates below Watch Together with fixed D-pad navigation, and showed Jellyfin-only Sync Correction / Speed to Sync toggles only when a Jellyfin library is favorited.\n- Watchlist & Live TV Guide Fixes: Rebuilt Watchlist 4-way D-pad grid navigation with Back focus persistence, ordered Watchlist items consistently by library order, added missing Plex poster ratings in Watchlist, preserved column alignment across 'No guide data' rows in Live TV guide, and fixed Live TV vertical scrolling to follow focus.\n- App Version Bump: v2.0.1 (versionCode 66)",
     "releaseDate": "2026-12-26"
 }
