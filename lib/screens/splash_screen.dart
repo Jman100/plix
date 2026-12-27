@@ -12,6 +12,7 @@ import 'home_screen.dart';
 import 'favorite_libraries_screen.dart';
 import '../services/profile_service.dart';
 import 'profile_setup_screen.dart';
+import 'setup_wizard_screen.dart';
 
 class SplashScreen extends StatefulWidget {
   final PlexAuthService authService;
@@ -214,10 +215,40 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
   void _navigateToProfileSetup() {
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
-        builder: (_) => ProfileSetupScreen(
-          authService: widget.authService,
-          serverService: widget.serverService,
-          isInitialSetup: true,
+        builder: (tutorialCtx) => SetupTutorialScreen(
+          stepBadge: 'STEP 1 • CREATE PROFILE',
+          icon: Icons.person_outline_rounded,
+          title: 'Set Up Your Profile',
+          subtitle: 'Before connecting your server, personalize your Plix profile so your watch history, themes, and preferences stay yours.',
+          items: const [
+            SetupTutorialItem(
+              icon: Icons.badge_rounded,
+              title: 'Profile Name',
+              description: 'Type a name for this profile using the name field.',
+            ),
+            SetupTutorialItem(
+              icon: Icons.face_retouching_natural_rounded,
+              title: 'Icon & Background Color',
+              description: 'Pick an avatar icon and choose a background color to make your profile easy to spot.',
+            ),
+            SetupTutorialItem(
+              icon: Icons.palette_rounded,
+              title: 'Theme & Appearance',
+              description: 'Select an atmosphere theme and accent color. Changes save automatically when you press Back.',
+            ),
+          ],
+          buttonLabel: 'Set Up Profile',
+          onContinue: () {
+            Navigator.of(tutorialCtx).pushReplacement(
+              MaterialPageRoute(
+                builder: (_) => ProfileSetupScreen(
+                  authService: widget.authService,
+                  serverService: widget.serverService,
+                  isInitialSetup: true,
+                ),
+              ),
+            );
+          },
         ),
       ),
     );
@@ -237,12 +268,37 @@ class _SplashScreenState extends State<SplashScreen> with SingleTickerProviderSt
   void _navigateToFavoriteLibraries(List<PlexServer> servers, PlexServer primaryServer) {
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
-        builder: (_) => FavoriteLibrariesScreen(
-          authService: widget.authService,
-          serverService: widget.serverService,
-          servers: servers,
-          primaryServer: primaryServer,
-          isInitialSetup: true,
+        builder: (tutorialCtx) => SetupTutorialScreen(
+          stepBadge: 'STEP 3 • LIBRARIES',
+          icon: Icons.favorite_rounded,
+          title: 'Pick Your Favorite Libraries',
+          subtitle: 'Choose which libraries appear on your home screen and navigation sidebar.',
+          items: const [
+            SetupTutorialItem(
+              icon: Icons.favorite_border_rounded,
+              title: 'Only Hearted Libraries Are Shown',
+              description: 'Select a library to fill in its heart icon. Only hearted libraries will appear in your left navigation sidebar and Home screen.',
+            ),
+            SetupTutorialItem(
+              icon: Icons.swap_vert_rounded,
+              title: 'Reorder Anytime',
+              description: 'You can change the order of your libraries or add/remove favorites later from the sidebar or Settings.',
+            ),
+          ],
+          buttonLabel: 'Choose Libraries',
+          onContinue: () {
+            Navigator.of(tutorialCtx).pushReplacement(
+              MaterialPageRoute(
+                builder: (_) => FavoriteLibrariesScreen(
+                  authService: widget.authService,
+                  serverService: widget.serverService,
+                  servers: servers,
+                  primaryServer: primaryServer,
+                  isInitialSetup: true,
+                ),
+              ),
+            );
+          },
         ),
       ),
     );

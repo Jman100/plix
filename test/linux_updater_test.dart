@@ -4,9 +4,9 @@ import 'package:plix/services/update_service.dart';
 
 void main() {
   group('UpdateService Tests', () {
-    test('currentVersion and versionCode are updated to 2.0.0 (65)', () {
-      expect(UpdateService.currentVersion, equals('2.0.0'));
-      expect(UpdateService.currentVersionCode, equals(65));
+    test('currentVersion and versionCode are updated to 2.0.1 (66)', () {
+      expect(UpdateService.currentVersion, equals('2.0.1'));
+      expect(UpdateService.currentVersionCode, equals(66));
     });
 
     test('isVersionNewer correctly compares semver versions', () {

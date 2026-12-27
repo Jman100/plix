@@ -2621,6 +2621,12 @@ class _DetailsScreenState extends State<DetailsScreen> with WidgetsBindingObserv
       );
     }
 
+    if (!singleFullWidthRow && row1Specs.length + row2Specs.length == 8 && row1Specs.length > 4) {
+      while (row1Specs.length > 4) {
+        row2Specs.insert(0, row1Specs.removeLast());
+      }
+    }
+
     final List<Widget> row1Widgets = [];
     for (int i = 0; i < row1Specs.length; i++) {
       if (i > 0) row1Widgets.add(const SizedBox(width: 12));

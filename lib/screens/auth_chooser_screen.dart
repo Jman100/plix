@@ -160,7 +160,8 @@ class _AuthChooserScreenState extends State<AuthChooserScreen> {
                     ),
                     const SizedBox(height: 8),
                     const Text(
-                      'Choose your media provider to get started.',
+                      'Pick whichever server you are connecting to (Plex or Jellyfin) to sign in and get started.',
+                      textAlign: TextAlign.center,
                       style: TextStyle(
                         color: PlixTheme.textSecondary,
                         fontSize: 15,

@@ -143,6 +143,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final Map<String, int> _rowLastFocusedIndices = {};
   FocusNode? _lastFocusedContentNode;
   String? _lastFocusedRowId;
+  PlexMediaItem? _lastFocusedCwItem;
 
   String? _heroViewMoreTitle;
 
@@ -336,6 +337,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   DateTime? _lastUpdateCheckTime;
   bool _isUpdateDialogOpen = false;
   bool _isWelcomeTourOpen = false;
+  int _tourStepIndex = 0;
+  List<_NavTourStep> _tourSteps = const [];
+  Rect? _tourTargetRect;
+  final FocusNode _tourNextFocusNode = FocusNode();
   bool _showRequests = false;
   Set<String> _favoritedServerIds = {};
   bool _hasLiveTv = false;
@@ -410,7 +415,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final isFreshPending = prefs.getBool('plix_fresh_install_pending_tour') ?? false;
       final tourAlreadyShown = prefs.getBool('plix_welcome_tour_shown') ?? false;
 
-      // Strictly for fresh installs after signing in for the first time.
+      // Strictly for fresh installs after completing the setup wizard.
       // Never show for existing users, updates, or subsequent launches.
       if (!isFreshPending || tourAlreadyShown) {
         if (!tourAlreadyShown) {
@@ -426,42 +431,265 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       await prefs.remove('plix_fresh_install_pending_tour');
       await prefs.remove('plix_is_fresh_install');
 
-      await Future.delayed(const Duration(milliseconds: 300));
+      // Skip the sidebar navigation tutorial on mobile devices (touch/portrait).
+      if (!PlixDeviceHelper.isTelevision && (Platform.isAndroid || Platform.isIOS)) {
+        return;
+      }
+
+      // Wait briefly for initial HomeScreen rows to load so Continue Watching
+      // is visible and focused underneath the dimmed overlay (bounded wait).
+      for (int i = 0; i < 40; i++) {
+        if (!mounted) return;
+        if (!_isLoading) break;
+        await Future.delayed(const Duration(milliseconds: 250));
+      }
+      if (!mounted) return;
+      await _checkRequestsAvailability();
       if (!mounted) return;
 
-      setState(() {
-        _isWelcomeTourOpen = true;
-      });
-      FocusManager.instance.primaryFocus?.unfocus();
+      final steps = <_NavTourStep>[
+        const _NavTourStep(
+          targetId: 'profile',
+          title: 'Your Profile',
+          description: 'Select your profile name and icon row here to switch profiles, enter Guest Mode, or edit your existing profile.',
+          icon: Icons.person_outline_rounded,
+        ),
+        const _NavTourStep(
+          targetId: 'reorder',
+          title: 'Reorder Libraries',
+          description: 'Use this button to turn on reorder mode and drag or move your favorite libraries into whatever order you prefer.',
+          icon: Icons.swap_vert_rounded,
+        ),
+        const _NavTourStep(
+          targetId: 'search',
+          title: 'Search',
+          description: 'Quickly search across all of your connected servers for movies, TV shows, episodes, and more.',
+          icon: Icons.search_rounded,
+        ),
+        const _NavTourStep(
+          targetId: 'watchlist',
+          title: 'Watchlist',
+          description: 'View and manage everything saved to your Watchlist across your connected servers in one place.',
+          icon: Icons.bookmark_rounded,
+        ),
+        if (_showRequests)
+          const _NavTourStep(
+            targetId: 'requests',
+            title: 'Media Requests',
+            description: 'Discover and request new movies or TV shows directly through your connected Seerr server.',
+            icon: Icons.add_to_queue_rounded,
+          ),
+      ];
 
-      try {
-        await showDialog(
-          context: context,
-          barrierDismissible: false,
-          useRootNavigator: true,
-          builder: (ctx) => const _WelcomeTourDialog(),
-        );
-      } finally {
-        if (mounted) {
-          setState(() {
-            _isWelcomeTourOpen = false;
-          });
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted && ModalRoute.of(context)?.isCurrent == true) {
-              if (_continueWatching.isNotEmpty) {
-                if (_rowSectionKeys['continue_watching']?.currentState != null) {
-                  _rowSectionKeys['continue_watching']!.currentState!.focusAt(0);
-                } else if (_firstContinueWatchingFocusNode.canRequestFocus) {
-                  _firstContinueWatchingFocusNode.requestFocus();
-                }
-              } else if (_activeRowIds.isNotEmpty) {
-                _rowSectionKeys[_activeRowIds.first]?.currentState?.focusAt(0);
-              }
-            }
-          });
+      _sidebarNavKey.currentState?.setTourExpanded(true);
+      setState(() {
+        _tourSteps = steps;
+        _tourStepIndex = 0;
+        _isWelcomeTourOpen = true;
+        _tourTargetRect = null;
+      });
+
+      await Future.delayed(const Duration(milliseconds: 280));
+      if (!mounted || !_isWelcomeTourOpen) return;
+      _measureCurrentTourTarget();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _isWelcomeTourOpen && _tourNextFocusNode.canRequestFocus) {
+          _tourNextFocusNode.requestFocus();
+        }
+      });
+    } catch (_) {}
+  }
+
+  void _measureCurrentTourTarget() {
+    if (!mounted || _tourStepIndex < 0 || _tourStepIndex >= _tourSteps.length) return;
+    final targetId = _tourSteps[_tourStepIndex].targetId;
+    final rect = _sidebarNavKey.currentState?.getTourTargetRect(targetId);
+    setState(() {
+      _tourTargetRect = rect;
+    });
+  }
+
+  void _advanceTourStep() {
+    if (!_isWelcomeTourOpen) return;
+    if (_tourStepIndex + 1 < _tourSteps.length) {
+      setState(() {
+        _tourStepIndex += 1;
+        _tourTargetRect = null;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || !_isWelcomeTourOpen) return;
+        _measureCurrentTourTarget();
+        if (_tourNextFocusNode.canRequestFocus) {
+          _tourNextFocusNode.requestFocus();
+        }
+      });
+      return;
+    }
+
+    // Finished all tips: close sidebar & focus first item of top row
+    _sidebarNavKey.currentState?.setTourExpanded(false);
+    setState(() {
+      _isWelcomeTourOpen = false;
+      _tourTargetRect = null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        if (_continueWatching.isNotEmpty) {
+          if (_rowSectionKeys['continue_watching']?.currentState != null) {
+            _rowSectionKeys['continue_watching']!.currentState!.focusAt(0);
+          } else if (_firstContinueWatchingFocusNode.canRequestFocus) {
+            _firstContinueWatchingFocusNode.requestFocus();
+          }
+        } else if (_activeRowIds.isNotEmpty) {
+          _rowSectionKeys[_activeRowIds.first]?.currentState?.focusAt(0);
         }
       }
-    } catch (_) {}
+    });
+  }
+
+  Widget _buildNavTourOverlay() {
+    if (!_isWelcomeTourOpen || _tourSteps.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final step = _tourSteps[_tourStepIndex];
+    final isLast = _tourStepIndex == _tourSteps.length - 1;
+    final size = MediaQuery.of(context).size;
+    final accent = PlixTheme.plexGold;
+    final target = _tourTargetRect;
+
+    final cardWidth = (size.width - 300).clamp(260.0, 420.0);
+    final cardLeft = (target != null ? target.right + 22.0 : 272.0)
+        .clamp(16.0, size.width - cardWidth - 16.0);
+    final cardTop = (target != null ? target.top - 10.0 : size.height * 0.28)
+        .clamp(24.0, size.height - 230.0);
+
+    return Positioned.fill(
+      child: Material(
+        color: Colors.transparent,
+        child: Stack(
+          children: [
+            // Transparent tap catcher (dimmed scrim is placed below SidebarNav
+            // so the left navigation sidebar stays crisp and unfaded).
+            GestureDetector(
+              behavior: HitTestBehavior.translucent,
+              onTap: _advanceTourStep,
+              child: const SizedBox.expand(),
+            ),
+            // Highlight ring around the pointed-to sidebar item
+            if (target != null)
+              Positioned(
+                left: (target.left - 4).clamp(0.0, size.width),
+                top: (target.top - 4).clamp(0.0, size.height),
+                width: target.width + 8,
+                height: target.height + 8,
+                child: IgnorePointer(
+                  child: Container(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: accent, width: 2.5),
+                      boxShadow: [
+                        BoxShadow(
+                          color: accent.withOpacity(0.45),
+                          blurRadius: 18,
+                          spreadRadius: 2,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            // Floating callout box explaining the item
+            Positioned(
+              left: cardLeft,
+              top: cardTop,
+              width: cardWidth,
+              child: Container(
+                padding: const EdgeInsets.all(20),
+                decoration: BoxDecoration(
+                  color: PlixTheme.surface,
+                  borderRadius: BorderRadius.circular(16),
+                  border: Border.all(color: accent.withOpacity(0.7), width: 1.5),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withOpacity(0.75),
+                      blurRadius: 26,
+                      offset: const Offset(0, 10),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: accent.withOpacity(0.18),
+                            borderRadius: BorderRadius.circular(10),
+                          ),
+                          child: Icon(step.icon, color: accent, size: 20),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Text(
+                            step.title,
+                            style: const TextStyle(
+                              color: PlixTheme.textPrimary,
+                              fontSize: 17,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ),
+                        Text(
+                          '${_tourStepIndex + 1}/${_tourSteps.length}',
+                          style: TextStyle(
+                            color: accent,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    Text(
+                      step.description,
+                      style: const TextStyle(
+                        color: PlixTheme.textSecondary,
+                        fontSize: 14,
+                        height: 1.42,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            // Next / Done button anchored to the bottom right & focused by default
+            Positioned(
+              right: 32,
+              bottom: 28,
+              child: PlixButton(
+                focusNode: _tourNextFocusNode,
+                autofocus: true,
+                label: isLast ? 'Done' : 'Next',
+                icon: Icon(
+                  isLast ? Icons.check_rounded : Icons.arrow_forward_rounded,
+                  size: 18,
+                ),
+                isPrimary: true,
+                blockUp: true,
+                blockDown: true,
+                blockLeft: true,
+                blockRight: true,
+                padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 13),
+                onPressed: _advanceTourStep,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _checkForAutoUpdate() async {
@@ -549,6 +777,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _firstContinueWatchingFocusNode.dispose();
     _errorActionFocusNode.dispose();
     _errorRetryFocusNode.dispose();
+    _tourNextFocusNode.dispose();
     for (final node in _viewMoreFocusNodes.values) {
       node.dispose();
     }
@@ -789,13 +1018,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (_cachedRecentlyAdded.isNotEmpty && _recentlyAddedByLibrary.isEmpty) {
         _recentlyAddedByLibrary.addAll(_cachedRecentlyAdded);
       }
-      if (_continueWatching.isNotEmpty || _recentlyAddedByLibrary.isNotEmpty) {
-        if (mounted) {
-          setState(() {
-            _isLoading = false;
-          });
-        }
-      }
+      // Keep loading spinner visible until all rows finish (or timeout) so the UI doesn't shift/pop in.
 
       final prefs = await SharedPreferences.getInstance();
       final savedOrder = prefs.getStringList('plix_multi_server_library_order');
@@ -927,16 +1150,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             _continueWatching = List.from(GuestModeService.instance.continueWatching);
           }
           cwUpdatedOnce = true;
-          if (mounted && (_continueWatching.isNotEmpty || _recentlyAddedByLibrary.isNotEmpty)) {
-            final wasLoading = _isLoading;
-            setState(() {
-              _isLoading = false;
-            });
-            _precacheAllHomeLogos();
-            if (wasLoading) {
-              _focusFirstHomeItemIfIdle();
-            }
-          }
         }).catchError((_) {});
 
         final recentTasks = Future.wait(serverUserLibs.map((lib) async {
@@ -947,23 +1160,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             if (items.isNotEmpty) {
               _recentlyAddedByLibrary[lib.compositeId] = items.take(15).toList();
               _cachedRecentlyAdded[lib.compositeId] = items.take(15).toList();
-              if (mounted) {
-                final wasLoading = _isLoading;
-                setState(() {
-                  _heroItem ??= items.first;
-                  _isLoading = false;
-                });
-                _precacheAllHomeLogos();
-                if (wasLoading) {
-                  _focusFirstHomeItemIfIdle();
-                }
-              }
+              _heroItem ??= items.first;
             }
           } catch (_) {}
         }));
 
         await Future.wait([cwTask, recentTasks]);
-      }));
+      })).timeout(const Duration(seconds: 10), onTimeout: () => []);
       debugPrint('[HomeTiming] all activeServers done: ${sw.elapsedMilliseconds}ms');
 
       List<PlexLibrary> userLibraries = allUserLibraries;
@@ -1043,6 +1246,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
         _startMobileHeroTimer();
         _focusFirstHomeItemIfIdle();
+        Future.delayed(const Duration(milliseconds: 80), () {
+          if (mounted) _focusFirstHomeItemIfIdle();
+        });
       }
     } catch (e) {
       if (mounted) {
@@ -1184,6 +1390,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
     if (itemIndex != null) {
       _rowLastFocusedIndices[rowId] = itemIndex;
+    }
+    if (rowId == 'continue_watching') {
+      _lastFocusedCwItem = item;
     }
     final rowChanged = _lastFocusedRowId != rowId;
     if (rowChanged) {
@@ -1394,110 +1603,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final filteredCw = cw.where(_isItemInFavoritedLibraries).toList();
       _sortContinueWatching(filteredCw);
 
-      if (mounted) {
-        final watchedItem = _lastWatchedItem;
-        final originalIndex = _lastWatchedOriginalIndex;
-        final cursorMoved = _cursorMovedSinceReturn;
-        final wasAwaiting = _isAwaitingContinueWatchingRefresh;
-
-        _isAwaitingContinueWatchingRefresh = false;
-        _lastWatchedItem = null;
-        _lastWatchedOriginalIndex = null;
-        _cursorMovedSinceReturn = false;
-
-        _cachedContinueWatching = List.from(filteredCw);
-        setState(() {
-          _continueWatching = filteredCw;
-          if (filteredCw.isNotEmpty) {
-            if (wasAwaiting && !cursorMoved && watchedItem != null) {
-              final match = filteredCw.where((it) =>
-                  it.ratingKey == watchedItem.ratingKey ||
-                  (watchedItem.grandparentRatingKey != null &&
-                   it.grandparentRatingKey == watchedItem.grandparentRatingKey));
-              if (match.isNotEmpty) {
-                _heroItem = match.first;
-              } else {
-                _heroItem = filteredCw.first;
-              }
-            } else if (_heroItem != null) {
-              final match = filteredCw.where((item) => item.ratingKey == _heroItem!.ratingKey);
-              if (match.isNotEmpty) {
-                _heroItem = match.first;
-              }
-            }
-          }
-        });
-
-        _startMobileHeroTimer();
-
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (!mounted) return;
-          if (_isUpdateDialogOpen || _isWelcomeTourOpen || ModalRoute.of(context)?.isCurrent != true) return;
-          if (PlixDeviceHelper.isCompact(context) || PlixDeviceHelper.isPhone(context)) {
-            // On mobile touch devices, do not programmatically steal focus to Continue Watching on return
-            return;
-          }
-          if (keepSidebarFocus || _sidebarSettingsFocusNode.hasFocus || _isSidebarFocused || _sidebarHomeFocusNode.hasFocus) {
-            return;
-          }
-
-          if (wasAwaiting) {
-            if (cursorMoved) {
-              // User has already moved the cursor since returning: do NOT touch cursor!
-              return;
-            }
-
-            // User has NOT moved cursor: keep cursor on the item just watched
-            if (watchedItem != null) {
-              final int exactIndex = filteredCw.indexWhere((it) => it.ratingKey == watchedItem.ratingKey);
-              final bool itemWasRemoved = exactIndex == -1;
-              int targetIndex = exactIndex;
-              if (targetIndex == -1 && watchedItem.grandparentRatingKey != null && watchedItem.grandparentRatingKey!.isNotEmpty) {
-                targetIndex = filteredCw.indexWhere((it) =>
-                    it.grandparentRatingKey == watchedItem.grandparentRatingKey ||
-                    it.parentRatingKey == watchedItem.grandparentRatingKey);
-              }
-              if (targetIndex == -1 && originalIndex != null && originalIndex >= 0) {
-                targetIndex = originalIndex.clamp(0, filteredCw.isEmpty ? -1 : filteredCw.length - 1);
-              }
-
-              if (targetIndex >= 0 && targetIndex < filteredCw.length) {
-                void applyTargetFocus() {
-                  if (!mounted) return;
-                  if (_sidebarSettingsFocusNode.hasFocus || _isSidebarFocused || _sidebarHomeFocusNode.hasFocus) return;
-
-                  final cwState = _rowSectionKeys['continue_watching']?.currentState;
-                  if (cwState != null) {
-                    cwState.focusAt(targetIndex);
-                    if (itemWasRemoved) {
-                      cwState.scrollToIndex(targetIndex);
-                    }
-                  } else if (targetIndex == 0 && _firstContinueWatchingFocusNode.canRequestFocus) {
-                    _firstContinueWatchingFocusNode.requestFocus();
-                  }
-                }
-
-                applyTargetFocus();
-                Future.delayed(const Duration(milliseconds: 60), applyTargetFocus);
-                return;
-              }
-            }
-          }
-
-          if (forceFocusFirst) {
-            _firstContinueWatchingFocusNode.requestFocus();
-          } else {
-            if (_lastFocusedContentNode != null &&
-                _lastFocusedContentNode!.canRequestFocus &&
-                _lastFocusedContentNode!.context != null &&
-                _lastFocusedContentNode!.context!.mounted) {
-              _lastFocusedContentNode!.requestFocus();
-            }
-          }
-        });
-      }
-
-      // Concurrently update recently added in background without delaying Continue Watching
+      // Load recently added fully in the background before updating the UI.
       final recentlyAddedMap = <String, List<PlexMediaItem>>{};
       final recentlyAddedFutures = _libraries.where((l) => l.isServerOnline && l.server != null).map((lib) async {
         try {
@@ -1511,11 +1617,163 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       });
       await Future.wait(recentlyAddedFutures);
 
-      if (mounted && recentlyAddedMap.isNotEmpty) {
-        setState(() {
-          _recentlyAddedByLibrary.addAll(recentlyAddedMap);
+      bool itemsListChanged(List<PlexMediaItem> oldList, List<PlexMediaItem> newList) {
+        if (oldList.length != newList.length) return true;
+        for (int i = 0; i < oldList.length; i++) {
+          final a = oldList[i];
+          final b = newList[i];
+          if (a.ratingKey != b.ratingKey ||
+              a.viewOffset != b.viewOffset ||
+              a.title != b.title ||
+              a.isWatched != b.isWatched ||
+              a.thumb != b.thumb ||
+              a.art != b.art) {
+            return true;
+          }
+        }
+        return false;
+      }
+
+      if (mounted) {
+        final watchedItem = _lastWatchedItem;
+        final originalIndex = _lastWatchedOriginalIndex;
+        final cursorMoved = _cursorMovedSinceReturn;
+        final wasAwaiting = _isAwaitingContinueWatchingRefresh;
+
+        _isAwaitingContinueWatchingRefresh = false;
+        _lastWatchedItem = null;
+        _lastWatchedOriginalIndex = null;
+        _cursorMovedSinceReturn = false;
+
+        final bool cwChanged = itemsListChanged(_continueWatching, filteredCw);
+        final Map<String, List<PlexMediaItem>> changedRecentlyAdded = {};
+        recentlyAddedMap.forEach((libId, newList) {
+          final oldList = _recentlyAddedByLibrary[libId] ?? const <PlexMediaItem>[];
+          if (itemsListChanged(oldList, newList)) {
+            changedRecentlyAdded[libId] = newList;
+          }
         });
-        _precacheAllHomeLogos();
+        final bool raChanged = changedRecentlyAdded.isNotEmpty;
+
+        // If nothing changed in any row, do not alter the UI visually at all.
+        if (!cwChanged && !raChanged) {
+          if (forceFocusFirst) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) return;
+              if (_sidebarSettingsFocusNode.hasFocus || _isSidebarFocused || _sidebarHomeFocusNode.hasFocus) return;
+              if (_firstContinueWatchingFocusNode.canRequestFocus) {
+                _firstContinueWatchingFocusNode.requestFocus();
+              }
+            });
+          }
+          return;
+        }
+
+        if (cwChanged) {
+          _cachedContinueWatching = List.from(filteredCw);
+        }
+
+        setState(() {
+          if (cwChanged) {
+            _continueWatching = filteredCw;
+            if (filteredCw.isNotEmpty) {
+              if (wasAwaiting && !cursorMoved && watchedItem != null) {
+                final match = filteredCw.where((it) =>
+                    it.ratingKey == watchedItem.ratingKey ||
+                    (watchedItem.grandparentRatingKey != null &&
+                        it.grandparentRatingKey == watchedItem.grandparentRatingKey));
+                if (match.isNotEmpty) {
+                  _heroItem = match.first;
+                } else {
+                  _heroItem = filteredCw.first;
+                }
+              } else if (_heroItem != null) {
+                final match = filteredCw.where((item) => item.ratingKey == _heroItem!.ratingKey);
+                if (match.isNotEmpty) {
+                  _heroItem = match.first;
+                }
+              }
+            }
+          }
+          if (raChanged) {
+            _recentlyAddedByLibrary.addAll(changedRecentlyAdded);
+          }
+        });
+
+        if (raChanged) {
+          _precacheAllHomeLogos();
+        }
+        if (cwChanged) {
+          _startMobileHeroTimer();
+        }
+
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          if (_isUpdateDialogOpen || _isWelcomeTourOpen || ModalRoute.of(context)?.isCurrent != true) return;
+          if (PlixDeviceHelper.isCompact(context) || PlixDeviceHelper.isPhone(context)) {
+            return;
+          }
+          if (keepSidebarFocus || _sidebarSettingsFocusNode.hasFocus || _isSidebarFocused || _sidebarHomeFocusNode.hasFocus) {
+            return;
+          }
+
+          final shouldRestoreCw = cwChanged &&
+              filteredCw.isNotEmpty &&
+              ((wasAwaiting && !cursorMoved) ||
+                  (!wasAwaiting && _lastFocusedRowId == 'continue_watching'));
+          final targetCwItem = wasAwaiting
+              ? (watchedItem ?? _lastFocusedCwItem)
+              : _lastFocusedCwItem;
+
+          if (shouldRestoreCw && targetCwItem != null) {
+            final int exactIndex = filteredCw.indexWhere((it) => it.ratingKey == targetCwItem.ratingKey);
+            int targetIndex = exactIndex;
+            if (targetIndex == -1 &&
+                targetCwItem.grandparentRatingKey != null &&
+                targetCwItem.grandparentRatingKey!.isNotEmpty) {
+              targetIndex = filteredCw.indexWhere((it) =>
+                  it.grandparentRatingKey == targetCwItem.grandparentRatingKey ||
+                  it.parentRatingKey == targetCwItem.grandparentRatingKey);
+            }
+            final bool itemMovedOrRemoved = exactIndex == -1 ||
+                (originalIndex != null && exactIndex != originalIndex) ||
+                exactIndex == 0;
+            if (targetIndex == -1) {
+              targetIndex = 0;
+            }
+
+            void applyTargetFocus() {
+              if (!mounted) return;
+              if (_sidebarSettingsFocusNode.hasFocus || _isSidebarFocused || _sidebarHomeFocusNode.hasFocus) return;
+
+              final cwState = _rowSectionKeys['continue_watching']?.currentState;
+              if (cwState != null) {
+                cwState.focusAt(targetIndex);
+                if (itemMovedOrRemoved) {
+                  cwState.scrollToIndex(targetIndex);
+                }
+              } else if (targetIndex == 0 && _firstContinueWatchingFocusNode.canRequestFocus) {
+                _firstContinueWatchingFocusNode.requestFocus();
+              }
+            }
+
+            applyTargetFocus();
+            Future.delayed(const Duration(milliseconds: 60), applyTargetFocus);
+            Future.delayed(const Duration(milliseconds: 150), applyTargetFocus);
+            return;
+          }
+
+          if (forceFocusFirst) {
+            _firstContinueWatchingFocusNode.requestFocus();
+          } else {
+            if (_lastFocusedContentNode != null &&
+                _lastFocusedContentNode!.canRequestFocus &&
+                _lastFocusedContentNode!.context != null &&
+                _lastFocusedContentNode!.context!.mounted) {
+              _lastFocusedContentNode!.requestFocus();
+            }
+          }
+        });
       }
     } catch (_) {}
   }
@@ -2966,8 +3224,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         backgroundColor: PlixTheme.background,
         body: Container(
           decoration: PlixTheme.backgroundDecoration,
-          child: ExcludeFocus(
-          excluding: _isUpdateDialogOpen || _isWelcomeTourOpen,
+          child: Stack(
+            children: [
+              ExcludeFocus(
+                excluding: _isUpdateDialogOpen || _isWelcomeTourOpen,
           child: Focus(
           canRequestFocus: false,
           skipTraversal: true,
@@ -2997,6 +3257,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   child: mainContentArea,
                 ),
               ),
+              if (_isWelcomeTourOpen)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: Container(
+                      color: Colors.black.withOpacity(0.62),
+                    ),
+                  ),
+                ),
               Positioned(
                 top: 0,
                 bottom: 0,
@@ -3088,8 +3356,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         ),
       ),
-    ),
-    ),
+              if (_isWelcomeTourOpen) _buildNavTourOverlay(),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -4133,4 +4404,18 @@ class _WelcomeTourDialogState extends State<_WelcomeTourDialog> {
       ),
     );
   }
+}
+
+class _NavTourStep {
+  final String targetId;
+  final String title;
+  final String description;
+  final IconData icon;
+
+  const _NavTourStep({
+    required this.targetId,
+    required this.title,
+    required this.description,
+    required this.icon,
+  });
 }

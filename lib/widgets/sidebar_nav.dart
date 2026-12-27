@@ -84,7 +84,53 @@ class SidebarNav extends StatefulWidget {
 
 class SidebarNavState extends State<SidebarNav> {
   final GlobalKey _profileAvatarKey = GlobalKey();
+  final GlobalKey _tourProfileKey = GlobalKey();
+  final GlobalKey _tourSearchKey = GlobalKey();
+  final GlobalKey _tourWatchlistKey = GlobalKey();
+  final GlobalKey _tourRequestsKey = GlobalKey();
+  final GlobalKey _tourReorderKey = GlobalKey();
   bool _isExpanded = false;
+  bool _tourForcedExpanded = false;
+
+  void setTourExpanded(bool expanded) {
+    if (!mounted) return;
+    setState(() {
+      _tourForcedExpanded = expanded;
+      _isExpanded = expanded;
+    });
+    if (expanded) {
+      _scrollToTop();
+    }
+  }
+
+  Rect? getTourTargetRect(String targetId) {
+    final GlobalKey key;
+    switch (targetId) {
+      case 'profile':
+        key = _tourProfileKey;
+        break;
+      case 'reorder':
+        key = _tourReorderKey;
+        break;
+      case 'search':
+        key = _tourSearchKey;
+        break;
+      case 'watchlist':
+        key = _tourWatchlistKey;
+        break;
+      case 'requests':
+        key = _tourRequestsKey;
+        break;
+      default:
+        return null;
+    }
+    final ctx = key.currentContext;
+    if (ctx == null || !ctx.mounted) return null;
+    final box = ctx.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return null;
+    final offset = box.localToGlobal(Offset.zero);
+    return offset & box.size;
+  }
   bool _isProfileMenuOpen = false;
   bool _mobileLandscapeExpanded = false;
   Orientation? _lastOrientation;
@@ -721,7 +767,7 @@ class SidebarNavState extends State<SidebarNav> {
         currentOrientation == Orientation.landscape;
     final isReorderGripEnabled = !PlixDeviceHelper.isTelevision &&
         ((Platform.isWindows || Platform.isLinux) || currentOrientation == Orientation.landscape);
-    final effectiveExpanded = _isProfileMenuOpen || (isMobileLandscape ? _mobileLandscapeExpanded : _isExpanded);
+    final effectiveExpanded = _tourForcedExpanded || _isProfileMenuOpen || (isMobileLandscape ? _mobileLandscapeExpanded : _isExpanded);
     final width = effectiveExpanded ? 245.0 : 72.0;
 
     return MouseRegion(
@@ -926,6 +972,7 @@ class SidebarNavState extends State<SidebarNav> {
                               final profName = activeProf?.name ?? 'Profile';
                               final isFocused = _profileFocusNode.hasFocus;
                               return Focus(
+                                key: _tourProfileKey,
                                 focusNode: _profileFocusNode,
                                 onKeyEvent: (node, event) {
                                   if (event is KeyDownEvent || event is KeyRepeatEvent) {
@@ -1132,6 +1179,7 @@ class SidebarNavState extends State<SidebarNav> {
                   ),
 
                   _NavItem(
+                    key: _tourSearchKey,
                     focusNode: _searchFocusNode,
                     icon: Icons.search_rounded,
                     label: 'Search',
@@ -1147,6 +1195,7 @@ class SidebarNavState extends State<SidebarNav> {
                   ),
 
                   _NavItem(
+                    key: _tourWatchlistKey,
                     focusNode: _watchlistFocusNode,
                     icon: Icons.bookmark_rounded,
                     label: 'Watchlist',
@@ -1260,6 +1309,7 @@ class SidebarNavState extends State<SidebarNav> {
 
                   if (widget.showRequests)
                     _NavItem(
+                      key: _tourRequestsKey,
                       focusNode: _requestsFocusNode,
                       icon: Icons.add_to_queue_rounded,
                       label: 'Requests',
@@ -1350,6 +1400,7 @@ class SidebarNavState extends State<SidebarNav> {
                                 ),
                                 const SizedBox(width: 4),
                                 _ReorderToggleButton(
+                                  key: _tourReorderKey,
                                   focusNode: _reorderToggleFocusNode,
                                   isActive: _isReorderMode,
                                   onToggle: _toggleReorderMode,
@@ -2013,6 +2064,7 @@ class _ReorderToggleButton extends StatefulWidget {
   final VoidCallback? onNavigateRight;
 
   const _ReorderToggleButton({
+    super.key,
     required this.focusNode,
     required this.isActive,
     required this.onToggle,

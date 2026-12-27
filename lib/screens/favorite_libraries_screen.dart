@@ -11,8 +11,7 @@ import '../services/plex_server_service.dart';
 import '../services/plix_device_helper.dart';
 import '../widgets/brand_logo.dart';
 import '../widgets/plix_button.dart';
-import 'home_screen.dart';
-import 'server_select_screen.dart';
+import 'setup_wizard_screen.dart';
 
 class FavoriteLibrariesScreen extends StatefulWidget {
   final PlexAuthService authService;
@@ -283,45 +282,18 @@ class _FavoriteLibrariesScreenState extends State<FavoriteLibrariesScreen> {
       if (!mounted) return;
 
       if (widget.isInitialSetup) {
-        // Resolve a primary server to launch HomeScreen
-        PlexServer? targetServer = widget.primaryServer;
-        if (targetServer == null && _servers.isNotEmpty) {
-          final activeId = await widget.serverService.getActiveServerId();
-          targetServer = _servers.firstWhere(
-            (s) => s.clientIdentifier == activeId,
-            orElse: () => _servers.first,
-          );
-        }
-
-        if (targetServer != null) {
-          await widget.serverService.setActiveServerId(targetServer.clientIdentifier);
-          await widget.serverService.testAndResolveBestConnection(targetServer);
-          if (!mounted) return;
-          Navigator.of(context).pushAndRemoveUntil(
-            MaterialPageRoute(
-              builder: (_) => HomeScreen(
-                server: targetServer!,
-                authService: widget.authService,
-                serverService: widget.serverService,
-              ),
+        Navigator.of(context).pushAndRemoveUntil(
+          MaterialPageRoute(
+            builder: (_) => SetupWizardScreen(
+              authService: widget.authService,
+              serverService: widget.serverService,
+              servers: _servers,
+              primaryServer: widget.primaryServer,
             ),
-            (route) => false,
-          );
-          return;
-        } else {
-          if (!mounted) return;
-          Navigator.of(context).pushAndRemoveUntil(
-            MaterialPageRoute(
-              builder: (_) => ServerSelectScreen(
-                servers: _servers,
-                authService: widget.authService,
-                serverService: widget.serverService,
-              ),
-            ),
-            (route) => false,
-          );
-          return;
-        }
+          ),
+          (route) => false,
+        );
+        return;
       }
 
       // Return to previous screen (Customize Servers)

@@ -116,27 +116,17 @@ void main() {
         ),
       );
 
-      // Pump post-frame callback
+      // Pump post-frame callback and sidebar expand animation
       await tester.pump(const Duration(milliseconds: 700));
+      await tester.pump(const Duration(milliseconds: 400));
       await tester.pumpAndSettle();
 
-      // The Welcome Tour dialog should appear with all 4 TV features visible
-      expect(find.text('Atmosphere Themes & Styles'), findsOneWidget);
-      expect(find.text('Unified Multi-Server Experience'), findsOneWidget);
-      expect(find.text('Living Room D-Pad Navigation'), findsOneWidget);
-      expect(find.text('4K HDR & Direct Audio Passthrough'), findsOneWidget);
-      expect(find.text('Get Started'), findsOneWidget);
+      // Interactive sidebar navigation tour should appear on first step: Your Profile
+      expect(find.text('Your Profile'), findsOneWidget);
+      expect(find.text('Next'), findsOneWidget);
 
-      // On TV, there should be NO SingleChildScrollView in the dialog (fits all on screen at once)
-      final dialogFinder = find.byType(Dialog);
-      expect(dialogFinder, findsOneWidget);
-      final scrollFinder = find.descendant(of: dialogFinder, matching: find.byType(SingleChildScrollView));
-      expect(scrollFinder, findsNothing);
-
-      // Verify focus lock properties on Get Started button
-      final buttonFinder = find.descendant(of: dialogFinder, matching: find.byType(PlixButton));
-      expect(buttonFinder, findsOneWidget);
-      final plixBtn = tester.widget<PlixButton>(buttonFinder);
+      // Verify focus lock properties on Next button
+      final plixBtn = tester.widget<PlixButton>(find.byType(PlixButton).last);
       expect(plixBtn.blockUp, isTrue);
       expect(plixBtn.blockDown, isTrue);
       expect(plixBtn.blockLeft, isTrue);
@@ -146,12 +136,26 @@ void main() {
       expect(prefs.getBool('plix_welcome_tour_shown'), isTrue);
       expect(prefs.containsKey('plix_fresh_install_pending_tour'), isFalse);
 
-      // Tap Get Started to dismiss
-      await tester.tap(find.text('Get Started'));
+      // Advance through all steps: Profile -> Reorder Libraries -> Search -> Watchlist
+      await tester.tap(find.text('Next'));
+      await tester.pumpAndSettle();
+      expect(find.text('Reorder Libraries'), findsOneWidget);
+
+      await tester.tap(find.text('Next'));
+      await tester.pumpAndSettle();
+      expect(find.text('3/4'), findsOneWidget);
+
+      await tester.tap(find.text('Next'));
+      await tester.pumpAndSettle();
+      expect(find.text('4/4'), findsOneWidget);
+      expect(find.text('Done'), findsOneWidget);
+
+      await tester.tap(find.text('Done'));
       await tester.pumpAndSettle();
 
-      // Dialog dismissed
-      expect(find.text('Atmosphere Themes & Styles'), findsNothing);
+      // Tour overlay dismissed
+      expect(find.text('Your Profile'), findsNothing);
+      expect(find.text('Done'), findsNothing);
     });
 
     testWidgets('never shows for existing users or updates without fresh install flag', (tester) async {
@@ -224,9 +228,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 1600));
       await tester.pumpAndSettle();
 
-      // Should be navigated to FavoriteLibrariesScreen
-      expect(find.byType(FavoriteLibrariesScreen), findsOneWidget);
+      // Should first show the Favorite Libraries tutorial, then FavoriteLibrariesScreen
+      expect(find.text('Pick Your Favorite Libraries'), findsOneWidget);
       expect(prefs.getBool('plix_v160_favorites_prompted'), isTrue);
+
+      await tester.tap(find.text('Choose Libraries'));
+      await tester.pumpAndSettle();
+      expect(find.byType(FavoriteLibrariesScreen), findsOneWidget);
     });
 
     testWidgets('users with v1.6.0 favorites already prompted bypass to HomeScreen', (tester) async {

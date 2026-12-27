@@ -110,6 +110,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   List<PlexServer> _allConnectedServers = [];
+  bool _hasFavoritedJellyfinLibrary = false;
 
   Future<void> _loadConnectedServers() async {
     try {
@@ -117,9 +118,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
       final serverService = PlexServerService(authService: authService);
       final token = await authService.getSavedToken() ?? '';
       final servers = await serverService.fetchServers(token);
+      final favoriteIds = await serverService.getFavoriteLibraryIds();
+      bool hasFavJf = false;
+      if (favoriteIds != null && favoriteIds.isNotEmpty) {
+        final favServerIds = <String>{};
+        for (final fav in favoriteIds) {
+          final serverId = fav.contains(':')
+              ? fav.split(':').first
+              : (fav.contains('_') ? fav.split('_').first : fav);
+          favServerIds.add(serverId);
+        }
+        hasFavJf = servers.any((s) => s.isJellyfin && favServerIds.contains(s.clientIdentifier));
+      }
       if (mounted) {
         setState(() {
           _allConnectedServers = servers;
+          _hasFavoritedJellyfinLibrary = hasFavJf;
         });
         _loadSeerrUrls();
       }
@@ -1294,7 +1308,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                         ? _tvCastCrewFocusNode.requestFocus()
                         : (PlixDeviceHelper.isDesktop
                             ? _downloadDirFocusNode.requestFocus()
-                            : _autoUpdateFocusNode.requestFocus()),
+                            : _hideWatchTogetherFocusNode.requestFocus()),
                     title: 'Play TV Show Themes',
                     subtitle: 'Play background theme music when viewing TV show details',
                     trailing: _playTvThemes ? 'Enabled' : 'Disabled',
@@ -1306,7 +1320,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     _SettingsActionTile(
                       focusNode: _tvCastCrewFocusNode,
                       onUp: () => _themeFocusNode.requestFocus(),
-                      onDown: () => _autoUpdateFocusNode.requestFocus(),
+                      onDown: () => _hideWatchTogetherFocusNode.requestFocus(),
                       title: 'Cast & Crew in Player',
                       subtitle: 'Display cast & crew quick view row below playback controls on TV',
                       trailing: _showTvCastCrew ? 'Enabled' : 'Disabled',
@@ -1340,12 +1354,74 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     _SettingsActionTile(
                       focusNode: _downloadDirFocusNode,
                       onUp: () => _themeFocusNode.requestFocus(),
-                      onDown: () => _autoUpdateFocusNode.requestFocus(),
+                      onDown: () => _hideWatchTogetherFocusNode.requestFocus(),
                       title: 'Download Location',
                       subtitle: 'Choose where downloaded media is saved on this computer',
                       trailing: _shortenPath(_downloadDirPath),
                       isInteractive: true,
                       onTap: _changeDownloadDirDialog,
+                    ),
+                  ],
+
+                  const SizedBox(height: 28),
+                  Divider(color: PlixTheme.cardBorder),
+                  const SizedBox(height: 20),
+
+                  // Section: Watch Together
+                  Row(
+                    children: [
+                      Icon(Icons.groups_rounded, color: PlixTheme.plexGold, size: 22),
+                      const SizedBox(width: 10),
+                      const Text(
+                        'Watch Together',
+                        style: TextStyle(
+                          color: PlixTheme.textPrimary,
+                          fontSize: 18,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+
+                  _SettingsActionTile(
+                    focusNode: _hideWatchTogetherFocusNode,
+                    onUp: () => PlixDeviceHelper.isTelevision
+                        ? _tvCastCrewFocusNode.requestFocus()
+                        : (PlixDeviceHelper.isDesktop
+                            ? _downloadDirFocusNode.requestFocus()
+                            : _themeFocusNode.requestFocus()),
+                    onDown: () => _hasFavoritedJellyfinLibrary
+                        ? _syncCorrectionFocusNode.requestFocus()
+                        : _autoUpdateFocusNode.requestFocus(),
+                    title: 'Hide Watch Together',
+                    subtitle: 'Hide Watch Together from the navigation sidebar',
+                    trailing: _hideWatchTogether ? 'Hidden' : 'Shown',
+                    isInteractive: true,
+                    onTap: () => _toggleHideWatchTogether(!_hideWatchTogether),
+                  ),
+                  if (_hasFavoritedJellyfinLibrary) ...[
+                    const SizedBox(height: 10),
+                    _SettingsActionTile(
+                      focusNode: _syncCorrectionFocusNode,
+                      onUp: () => _hideWatchTogetherFocusNode.requestFocus(),
+                      onDown: () => _speedToSyncFocusNode.requestFocus(),
+                      title: 'Sync Correction',
+                      subtitle: 'Automatically correct playback drift during Watch Together sessions',
+                      trailing: _syncCorrection ? 'Enabled' : 'Disabled',
+                      isInteractive: true,
+                      onTap: () => _toggleSyncCorrection(!_syncCorrection),
+                    ),
+                    const SizedBox(height: 10),
+                    _SettingsActionTile(
+                      focusNode: _speedToSyncFocusNode,
+                      onUp: () => _syncCorrectionFocusNode.requestFocus(),
+                      onDown: () => _autoUpdateFocusNode.requestFocus(),
+                      title: 'Speed to Sync',
+                      subtitle: 'Briefly adjust playback speed to catch up smoothly instead of seeking',
+                      trailing: _speedToSync ? 'Enabled' : 'Disabled',
+                      isInteractive: true,
+                      onTap: () => _toggleSpeedToSync(!_speedToSync),
                     ),
                   ],
 
@@ -1372,11 +1448,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                   _SettingsActionTile(
                     focusNode: _autoUpdateFocusNode,
-                    onUp: () => PlixDeviceHelper.isTelevision
-                        ? _tvCastCrewFocusNode.requestFocus()
-                        : (PlixDeviceHelper.isDesktop
-                            ? _downloadDirFocusNode.requestFocus()
-                            : _themeFocusNode.requestFocus()),
+                    onUp: () => _hasFavoritedJellyfinLibrary
+                        ? _speedToSyncFocusNode.requestFocus()
+                        : _hideWatchTogetherFocusNode.requestFocus(),
                     onDown: () => _checkUpdateBtnFocusNode.requestFocus(),
                     title: 'Automatically Check for Updates',
                     subtitle: 'Check for new versions when Plix launches or resumes from standby',
@@ -1388,67 +1462,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   _SettingsActionTile(
                     focusNode: _checkUpdateBtnFocusNode,
                     onUp: () => _autoUpdateFocusNode.requestFocus(),
-                    onDown: () => _hideWatchTogetherFocusNode.requestFocus(),
+                    onDown: () => _aboutVersionFocusNode.requestFocus(),
                     title: 'Check for Updates',
                     subtitle: 'Check for an updated version from update server',
                     trailing: _isCheckingUpdate ? 'Checking...' : 'Check Now',
                     isLoading: _isCheckingUpdate,
                     isInteractive: true,
                     onTap: _manualCheckForUpdates,
-                  ),
-
-                  const SizedBox(height: 28),
-                  Divider(color: PlixTheme.cardBorder),
-                  const SizedBox(height: 20),
-
-                  // Section: Watch Together
-                  Row(
-                    children: [
-                      Icon(Icons.groups_rounded, color: PlixTheme.plexGold, size: 22),
-                      const SizedBox(width: 10),
-                      const Text(
-                        'Watch Together',
-                        style: TextStyle(
-                          color: PlixTheme.textPrimary,
-                          fontSize: 18,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-
-                  _SettingsActionTile(
-                    focusNode: _hideWatchTogetherFocusNode,
-                    onUp: () => _checkUpdateBtnFocusNode.requestFocus(),
-                    onDown: () => _syncCorrectionFocusNode.requestFocus(),
-                    title: 'Hide Watch Together',
-                    subtitle: 'Hide Watch Together from the navigation sidebar',
-                    trailing: _hideWatchTogether ? 'Hidden' : 'Shown',
-                    isInteractive: true,
-                    onTap: () => _toggleHideWatchTogether(!_hideWatchTogether),
-                  ),
-                  const SizedBox(height: 10),
-                  _SettingsActionTile(
-                    focusNode: _syncCorrectionFocusNode,
-                    onUp: () => _hideWatchTogetherFocusNode.requestFocus(),
-                    onDown: () => _speedToSyncFocusNode.requestFocus(),
-                    title: 'Sync Correction',
-                    subtitle: 'Automatically correct playback drift during Watch Together sessions',
-                    trailing: _syncCorrection ? 'Enabled' : 'Disabled',
-                    isInteractive: true,
-                    onTap: () => _toggleSyncCorrection(!_syncCorrection),
-                  ),
-                  const SizedBox(height: 10),
-                  _SettingsActionTile(
-                    focusNode: _speedToSyncFocusNode,
-                    onUp: () => _syncCorrectionFocusNode.requestFocus(),
-                    onDown: () => _aboutVersionFocusNode.requestFocus(),
-                    title: 'Speed to Sync',
-                    subtitle: 'Briefly adjust playback speed to catch up smoothly instead of seeking',
-                    trailing: _speedToSync ? 'Enabled' : 'Disabled',
-                    isInteractive: true,
-                    onTap: () => _toggleSpeedToSync(!_speedToSync),
                   ),
 
                   const SizedBox(height: 28),
@@ -1474,7 +1494,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
                   _SettingsActionTile(
                     focusNode: _aboutVersionFocusNode,
-                    onUp: () => _speedToSyncFocusNode.requestFocus(),
+                    onUp: () => _checkUpdateBtnFocusNode.requestFocus(),
                     onDown: () => _aboutClientFocusNode.requestFocus(),
                     title: 'App Version',
                     subtitle: Platform.isWindows

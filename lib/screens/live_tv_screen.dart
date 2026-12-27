@@ -29,6 +29,94 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
   Map<String, List<LiveTvProgram>> _programsByChannel = {};
   final Map<String, bool> _dvrByServerId = {};
 
+  // Remembers the last column when passing over "No guide data" rows.
+  // -1 = channel column, >= 0 = program column index.
+  int _preferredProgramColumn = -1;
+  final Map<int, FocusNode> _channelFocusNodes = {};
+  final Map<int, FocusNode> _noGuideFocusNodes = {};
+  final Map<int, Map<int, FocusNode>> _programFocusNodes = {};
+  final ScrollController _verticalScrollController = ScrollController();
+
+  FocusNode _getChannelNode(int row) =>
+      _channelFocusNodes.putIfAbsent(row, () => FocusNode());
+
+  FocusNode _getNoGuideNode(int row) =>
+      _noGuideFocusNodes.putIfAbsent(row, () => FocusNode());
+
+  FocusNode _getProgramNode(int row, int col) =>
+      _programFocusNodes.putIfAbsent(row, () => {}).putIfAbsent(col, () => FocusNode());
+
+  List<LiveTvProgram> _programsForRow(int row) {
+    if (row < 0 || row >= _channels.length) return const [];
+    final ch = _channels[row];
+    return _programsByChannel[ch.id] ??
+        (ch.currentProgram != null ? [ch.currentProgram!] : const <LiveTvProgram>[]);
+  }
+
+  void _moveVertical(int fromRow, int delta, {required bool fromChannelColumn}) {
+    final targetRow = fromRow + delta;
+    if (targetRow < 0 || targetRow >= _channels.length) return;
+    if (fromChannelColumn) {
+      _preferredProgramColumn = -1;
+    }
+
+    // Ensure the target row is scrolled into view before focusing (since ListView virtualizes rows).
+    const double rowExtent = 59.0; // 58px row height + 1px divider
+    if (_verticalScrollController.hasClients) {
+      final position = _verticalScrollController.position;
+      final rowTop = targetRow * rowExtent;
+      final rowBottom = rowTop + rowExtent;
+      final viewTop = position.pixels;
+      final viewBottom = viewTop + position.viewportDimension;
+      double? newOffset;
+      if (rowTop < viewTop) {
+        newOffset = rowTop.clamp(0.0, position.maxScrollExtent);
+      } else if (rowBottom > viewBottom) {
+        newOffset = (rowBottom - position.viewportDimension).clamp(0.0, position.maxScrollExtent);
+      }
+      if (newOffset != null && (newOffset - position.pixels).abs() > 0.5) {
+        _verticalScrollController.jumpTo(newOffset);
+      }
+    }
+
+    void focusTarget() {
+      if (!mounted) return;
+      if (fromChannelColumn) {
+        _getChannelNode(targetRow).requestFocus();
+        return;
+      }
+      final targetProgs = _programsForRow(targetRow);
+      if (targetProgs.isEmpty) {
+        _getNoGuideNode(targetRow).requestFocus();
+        return;
+      }
+      final col = _preferredProgramColumn < 0
+          ? 0
+          : _preferredProgramColumn.clamp(0, targetProgs.length - 1);
+      _getProgramNode(targetRow, col).requestFocus();
+    }
+
+    focusTarget();
+    WidgetsBinding.instance.addPostFrameCallback((_) => focusTarget());
+  }
+
+  @override
+  void dispose() {
+    _verticalScrollController.dispose();
+    for (final n in _channelFocusNodes.values) {
+      n.dispose();
+    }
+    for (final n in _noGuideFocusNodes.values) {
+      n.dispose();
+    }
+    for (final rowMap in _programFocusNodes.values) {
+      for (final n in rowMap.values) {
+        n.dispose();
+      }
+    }
+    super.dispose();
+  }
+
   @override
   void initState() {
     super.initState();
@@ -213,17 +301,26 @@ class _LiveTvScreenState extends State<LiveTvScreen> {
                         ),
                       ),
                       child: ListView.separated(
+                        controller: _verticalScrollController,
                         padding: EdgeInsets.zero,
                         itemCount: _channels.length,
                         separatorBuilder: (_, __) => Divider(height: 1, thickness: 1, color: PlixTheme.cardBorder),
                         itemBuilder: (context, index) {
                           final ch = _channels[index];
-                          final programs = _programsByChannel[ch.id] ??
-                              (ch.currentProgram != null ? [ch.currentProgram!] : <LiveTvProgram>[]);
+                          final programs = _programsForRow(index);
                           return _ChannelGuideRow(
                             channel: ch,
                             programs: programs,
                             autofocusChannel: index == 0,
+                            channelFocusNode: _getChannelNode(index),
+                            noGuideFocusNode: _getNoGuideNode(index),
+                            getProgramFocusNode: (col) => _getProgramNode(index, col),
+                            onChannelFocused: () => _preferredProgramColumn = -1,
+                            onProgramFocused: (col) => _preferredProgramColumn = col,
+                            onMoveUpChannel: () => _moveVertical(index, -1, fromChannelColumn: true),
+                            onMoveDownChannel: () => _moveVertical(index, 1, fromChannelColumn: true),
+                            onMoveUpProgram: () => _moveVertical(index, -1, fromChannelColumn: false),
+                            onMoveDownProgram: () => _moveVertical(index, 1, fromChannelColumn: false),
                             formatTimeRange: _formatTimeRange,
                             onPlayChannel: () => _playChannel(ch),
                             onSelectFutureProgram: (p) => _promptScheduleRecording(ch, p),
@@ -248,6 +345,15 @@ class _ChannelGuideRow extends StatelessWidget {
   final LiveTvChannel channel;
   final List<LiveTvProgram> programs;
   final bool autofocusChannel;
+  final FocusNode channelFocusNode;
+  final FocusNode noGuideFocusNode;
+  final FocusNode Function(int col) getProgramFocusNode;
+  final VoidCallback onChannelFocused;
+  final ValueChanged<int> onProgramFocused;
+  final VoidCallback onMoveUpChannel;
+  final VoidCallback onMoveDownChannel;
+  final VoidCallback onMoveUpProgram;
+  final VoidCallback onMoveDownProgram;
   final String Function(DateTime?, DateTime?) formatTimeRange;
   final VoidCallback onPlayChannel;
   final ValueChanged<LiveTvProgram> onSelectFutureProgram;
@@ -256,6 +362,15 @@ class _ChannelGuideRow extends StatelessWidget {
     required this.channel,
     required this.programs,
     this.autofocusChannel = false,
+    required this.channelFocusNode,
+    required this.noGuideFocusNode,
+    required this.getProgramFocusNode,
+    required this.onChannelFocused,
+    required this.onProgramFocused,
+    required this.onMoveUpChannel,
+    required this.onMoveDownChannel,
+    required this.onMoveUpProgram,
+    required this.onMoveDownProgram,
     required this.formatTimeRange,
     required this.onPlayChannel,
     required this.onSelectFutureProgram,
@@ -270,6 +385,10 @@ class _ChannelGuideRow extends StatelessWidget {
           _FocusableTile(
             width: 175,
             autofocus: autofocusChannel,
+            focusNode: channelFocusNode,
+            onFocused: onChannelFocused,
+            onUp: onMoveUpChannel,
+            onDown: onMoveDownChannel,
             onTap: onPlayChannel,
             child: Row(
               children: [
@@ -314,6 +433,9 @@ class _ChannelGuideRow extends StatelessWidget {
             child: programs.isEmpty
                 ? _FocusableTile(
                     width: double.infinity,
+                    focusNode: noGuideFocusNode,
+                    onUp: onMoveUpProgram,
+                    onDown: onMoveDownProgram,
                     onTap: onPlayChannel,
                     child: Align(
                       alignment: Alignment.centerLeft,
@@ -330,6 +452,10 @@ class _ChannelGuideRow extends StatelessWidget {
                       return _FocusableTile(
                         width: 220,
                         isHighlightedBg: isLive,
+                        focusNode: getProgramFocusNode(idx),
+                        onFocused: () => onProgramFocused(idx),
+                        onUp: onMoveUpProgram,
+                        onDown: onMoveDownProgram,
                         onTap: () {
                           if (isLive) {
                             onPlayChannel();
@@ -384,6 +510,10 @@ class _FocusableTile extends StatefulWidget {
   final double width;
   final bool isHighlightedBg;
   final bool autofocus;
+  final FocusNode? focusNode;
+  final VoidCallback? onFocused;
+  final VoidCallback? onUp;
+  final VoidCallback? onDown;
   final VoidCallback onTap;
   final Widget child;
 
@@ -391,6 +521,10 @@ class _FocusableTile extends StatefulWidget {
     required this.width,
     this.isHighlightedBg = false,
     this.autofocus = false,
+    this.focusNode,
+    this.onFocused,
+    this.onUp,
+    this.onDown,
     required this.onTap,
     required this.child,
   });
@@ -405,15 +539,39 @@ class _FocusableTileState extends State<_FocusableTile> {
   @override
   Widget build(BuildContext context) {
     return Focus(
+      focusNode: widget.focusNode,
       autofocus: widget.autofocus,
-      onFocusChange: (f) => setState(() => _focused = f),
+      onFocusChange: (f) {
+        setState(() => _focused = f);
+        if (f) {
+          widget.onFocused?.call();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (!mounted) return;
+            Scrollable.ensureVisible(
+              context,
+              alignment: 0.5,
+              duration: const Duration(milliseconds: 120),
+              curve: Curves.easeOutCubic,
+            );
+          });
+        }
+      },
       onKeyEvent: (node, event) {
-        if (event is KeyDownEvent &&
-            (event.logicalKey == LogicalKeyboardKey.select ||
-                event.logicalKey == LogicalKeyboardKey.enter ||
-                event.logicalKey == LogicalKeyboardKey.space)) {
-          widget.onTap();
-          return KeyEventResult.handled;
+        if (event is KeyDownEvent) {
+          if (event.logicalKey == LogicalKeyboardKey.arrowUp && widget.onUp != null) {
+            widget.onUp!();
+            return KeyEventResult.handled;
+          }
+          if (event.logicalKey == LogicalKeyboardKey.arrowDown && widget.onDown != null) {
+            widget.onDown!();
+            return KeyEventResult.handled;
+          }
+          if (event.logicalKey == LogicalKeyboardKey.select ||
+              event.logicalKey == LogicalKeyboardKey.enter ||
+              event.logicalKey == LogicalKeyboardKey.space) {
+            widget.onTap();
+            return KeyEventResult.handled;
+          }
         }
         return KeyEventResult.ignored;
       },

@@ -1,5 +1,6 @@
 import 'package:shared_preferences/shared_preferences.dart';
 import 'favorite_libraries_screen.dart';
+import 'setup_wizard_screen.dart';
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -130,12 +131,37 @@ class _LoginScreenState extends State<LoginScreen> {
       if (!mounted) return;
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(
-          builder: (_) => FavoriteLibrariesScreen(
-            authService: widget.authService,
-            serverService: widget.serverService,
-            servers: servers,
-            primaryServer: servers.firstOrNull,
-            isInitialSetup: true,
+          builder: (tutorialCtx) => SetupTutorialScreen(
+            stepBadge: 'STEP 3 • LIBRARIES',
+            icon: Icons.favorite_rounded,
+            title: 'Pick Your Favorite Libraries',
+            subtitle: 'Choose which libraries appear on your home screen and navigation sidebar.',
+            items: const [
+              SetupTutorialItem(
+                icon: Icons.favorite_border_rounded,
+                title: 'Only Hearted Libraries Are Shown',
+                description: 'Select a library to fill in its heart icon. Only hearted libraries will appear in your left navigation sidebar and Home screen.',
+              ),
+              SetupTutorialItem(
+                icon: Icons.swap_vert_rounded,
+                title: 'Reorder Anytime',
+                description: 'You can change the order of your libraries or add/remove favorites later from the sidebar or Settings.',
+              ),
+            ],
+            buttonLabel: 'Choose Libraries',
+            onContinue: () {
+              Navigator.of(tutorialCtx).pushReplacement(
+                MaterialPageRoute(
+                  builder: (_) => FavoriteLibrariesScreen(
+                    authService: widget.authService,
+                    serverService: widget.serverService,
+                    servers: servers,
+                    primaryServer: servers.firstOrNull,
+                    isInitialSetup: true,
+                  ),
+                ),
+              );
+            },
           ),
         ),
       );

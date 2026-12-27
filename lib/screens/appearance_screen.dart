@@ -358,12 +358,47 @@ class _AppearanceScreenState extends State<AppearanceScreen> {
           size: isTv ? 22 : 26,
         ),
         const SizedBox(width: 10),
-        Text(
-          'Appearance & Themes',
-          style: TextStyle(
-            color: PlixTheme.textPrimary,
-            fontSize: isTv ? 20 : 24,
-            fontWeight: FontWeight.bold,
+        Expanded(
+          child: Text(
+            'Appearance & Themes',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: PlixTheme.textPrimary,
+              fontSize: isTv ? 20 : 24,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+        ),
+        const SizedBox(width: 12),
+        Container(
+          padding: EdgeInsets.symmetric(
+            horizontal: isCompact ? 10 : 12,
+            vertical: isCompact ? 5 : 6,
+          ),
+          decoration: BoxDecoration(
+            color: PlixTheme.surface.withOpacity(0.75),
+            borderRadius: BorderRadius.circular(10),
+            border: Border.all(color: PlixTheme.cardBorder, width: 1),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                Icons.arrow_back_rounded,
+                size: isCompact ? 13 : 15,
+                color: PlixTheme.textSecondary,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                'Press Back to save',
+                style: TextStyle(
+                  color: PlixTheme.textSecondary,
+                  fontSize: isCompact ? 11 : 12.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
           ),
         ),
       ],

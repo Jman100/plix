@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../app_theme.dart';
 
@@ -85,6 +86,8 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
   bool _isMultiServer = false;
 
   int? _lastSelectedIndex;
+  int _lastFocusedGridIndex = 0;
+  int _currentGridCols = 5;
 
   final Map<int, FocusNode> _focusNodes = {};
 
@@ -133,21 +136,7 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
 
 
   int _firstRowItemCount(bool isCompact) {
-
-    final width = MediaQuery.sizeOf(context).width;
-
-    if (isCompact) {
-
-      return (width / 130).floor().clamp(3, 7);
-
-    }
-
-    // Matches SliverGridDelegateWithMaxCrossAxisExtent's column calculation.
-
-    final available = width - 64;
-
-    return (available / (165 + 16)).ceil();
-
+    return _currentGridCols;
   }
 
 
@@ -292,15 +281,15 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
 
 
 
-  Future<void> _loadWatchlist() async {
-
-    setState(() {
-
-      _isLoading = true;
-
+  Future<void> _loadWatchlist({bool isRefresh = false}) async {
+    if (!isRefresh || _items.isEmpty) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    } else {
       _errorMessage = null;
-
-    });
+    }
 
 
 
@@ -390,11 +379,34 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
 
 
 
-      final List<PlexMediaItem> aggregatedItems = [];
-      final Set<String> seenGuidsOrKeys = {};
+      final Map<String, List<PlexMediaItem>> itemsByServer = {};
+      final List<PlexServer> orderedTargetServers = [];
 
-      final jellyfinServers = targetServers.where((s) => s.isJellyfin).toList();
-      final plexServer = targetServers.cast<PlexServer?>().firstWhere(
+      // Read user's saved library order to keep server order deterministic across reloads.
+      final prefs = await SharedPreferences.getInstance();
+      final savedOrder = prefs.getStringList('plix_multi_server_library_order') ?? const [];
+      final List<String> serverOrderIds = [];
+      for (final compId in savedOrder) {
+        final sid = compId.contains(':')
+            ? compId.split(':').first
+            : (compId.contains('_') ? compId.split('_').first : compId);
+        if (sid.isNotEmpty && !serverOrderIds.contains(sid)) {
+          serverOrderIds.add(sid);
+        }
+      }
+
+      for (final sid in serverOrderIds) {
+        final match = targetServers.where((s) => s.clientIdentifier == sid);
+        orderedTargetServers.addAll(match);
+      }
+      for (final s in targetServers) {
+        if (!orderedTargetServers.any((os) => os.clientIdentifier == s.clientIdentifier)) {
+          orderedTargetServers.add(s);
+        }
+      }
+
+      final jellyfinServers = orderedTargetServers.where((s) => s.isJellyfin).toList();
+      final plexServer = orderedTargetServers.cast<PlexServer?>().firstWhere(
             (s) => s != null && !s.isJellyfin,
             orElse: () => null,
           );
@@ -407,13 +419,10 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
             final plexItems = await PlexMediaService(server: plexServer)
                 .getWatchlist(userToken: userToken, clientId: clientId)
                 .timeout(const Duration(seconds: 8));
-            for (final it in plexItems) {
-              if (it.isEpisode || it.isSeason) continue;
-              final key = it.guid?.isNotEmpty == true ? it.guid! : it.ratingKey;
-              if (seenGuidsOrKeys.add(key)) {
-                aggregatedItems.add(it.copyWith(server: plexServer, serverId: plexServer.clientIdentifier));
-              }
-            }
+            itemsByServer[plexServer.clientIdentifier] = plexItems
+                .where((it) => !it.isEpisode && !it.isSeason)
+                .map((it) => it.copyWith(server: plexServer, serverId: plexServer.clientIdentifier))
+                .toList();
           } catch (_) {}
         }());
       }
@@ -432,18 +441,30 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
             final jfItems = await PlexMediaService(server: server)
                 .getWatchlist(userToken: userToken, clientId: clientId)
                 .timeout(const Duration(seconds: 6));
-            for (final it in jfItems) {
-              if (it.isEpisode || it.isSeason) continue;
-              final key = it.guid?.isNotEmpty == true ? it.guid! : '${server.clientIdentifier}_${it.ratingKey}';
-              if (seenGuidsOrKeys.add(key)) {
-                aggregatedItems.add(it.copyWith(server: server, serverId: server.clientIdentifier));
-              }
-            }
+            itemsByServer[server.clientIdentifier] = jfItems
+                .where((it) => !it.isEpisode && !it.isSeason)
+                .map((it) => it.copyWith(server: server, serverId: server.clientIdentifier))
+                .toList();
           } catch (_) {}
         }());
       }
 
       await Future.wait(fetchTasks);
+
+      final List<PlexMediaItem> aggregatedItems = [];
+      final Set<String> seenGuidsOrKeys = {};
+      for (final server in orderedTargetServers) {
+        final serverItems = itemsByServer[server.clientIdentifier];
+        if (serverItems == null) continue;
+        for (final it in serverItems) {
+          final key = it.guid?.isNotEmpty == true
+              ? it.guid!
+              : (server.isJellyfin ? '${server.clientIdentifier}_${it.ratingKey}' : it.ratingKey);
+          if (seenGuidsOrKeys.add(key)) {
+            aggregatedItems.add(it);
+          }
+        }
+      }
 
 
 
@@ -466,11 +487,18 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
           _isLoading = false;
         });
         _preResolveItems();
-        if (_lastSelectedIndex != null) {
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (_focusNodes.containsKey(_lastSelectedIndex)) {
-              _focusNodes[_lastSelectedIndex]?.requestFocus();
+        if (_lastSelectedIndex != null && aggregatedItems.isNotEmpty) {
+          final targetIdx = _lastSelectedIndex!.clamp(0, aggregatedItems.length - 1);
+          void restoreFocus() {
+            if (!mounted) return;
+            final node = _focusNodes[targetIdx];
+            if (node != null && node.canRequestFocus) {
+              node.requestFocus();
             }
+          }
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            restoreFocus();
+            Future<void>.delayed(const Duration(milliseconds: 60), restoreFocus);
           });
         }
       }
@@ -490,7 +518,7 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
       final it = _items[i];
       final isJellyfin = it.server?.isJellyfin == true;
       final isCloud = int.tryParse(it.ratingKey) == null && !isJellyfin;
-      if (isCloud || it.librarySectionId == null) {
+      if (isCloud || it.librarySectionId == null || (!isJellyfin && !it.hasRatings)) {
         unresolvedIndices.add(i);
       }
     }
@@ -506,12 +534,27 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
       );
       final results = await Future.wait(chunk.map((idx) async {
         try {
-          final resolved = await _mediaService.resolveWatchlistItem(
-            _items[idx],
+          final current = _items[idx];
+          PlexMediaItem resolved = await _mediaService.resolveWatchlistItem(
+            current,
             servers: _availableServers,
             serverService: widget.serverService,
             authService: widget.authService,
           );
+          final resolvedServer = resolved.server;
+          if (resolvedServer != null &&
+              !resolvedServer.isJellyfin &&
+              int.tryParse(resolved.ratingKey) != null &&
+              !resolved.hasRatings) {
+            final fullMeta = await PlexMediaService(server: resolvedServer)
+                .getItemMetadata(resolved.ratingKey);
+            if (fullMeta.hasRatings) {
+              resolved = fullMeta.copyWith(
+                server: resolvedServer,
+                serverId: resolvedServer.clientIdentifier,
+              );
+            }
+          }
           return MapEntry(idx, resolved);
         } catch (_) {
           return null;
@@ -523,7 +566,9 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
       for (final res in results) {
         if (res != null) {
           final old = _items[res.key];
-          if (res.value.ratingKey != old.ratingKey || res.value.server != old.server) {
+          if (res.value.ratingKey != old.ratingKey ||
+              res.value.server != old.server ||
+              res.value.hasRatings != old.hasRatings) {
             _items[res.key] = res.value;
             changed = true;
           }
@@ -586,9 +631,7 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
     } finally {
 
       if (mounted) {
-
-        _loadWatchlist();
-
+        _loadWatchlist(isRefresh: true);
       }
 
     }
@@ -774,114 +817,116 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
                               )
 
                             : Padding(
-
                                 padding: EdgeInsets.only(top: isCompact ? 88 : 102),
+                                child: LayoutBuilder(
+                                  builder: (context, gridConstraints) {
+                                    final double horizPad = isCompact ? 14.0 : 32.0;
+                                    final double crossSpacing = isCompact ? 10.0 : 16.0;
+                                    final double available = gridConstraints.maxWidth - (horizPad * 2);
+                                    final int cols = isCompact
+                                        ? (gridConstraints.maxWidth / 130).floor().clamp(3, 7)
+                                        : (available / (165.0 + crossSpacing)).ceil().clamp(1, 20);
+                                    _currentGridCols = cols;
 
-                                child: GridView.builder(
+                                    void focusIndex(int targetIdx) {
+                                      if (!mounted || targetIdx < 0 || targetIdx >= _items.length) return;
+                                      final node = _focusNodes.putIfAbsent(targetIdx, () => FocusNode());
+                                      node.requestFocus();
+                                    }
 
-                                controller: _gridScrollController,
-
-                                clipBehavior: Clip.none,
-
-                                // Keep the number of decoded posters bounded on
-
-                                // low-memory TVs while scrolling a large list.
-
-                                cacheExtent: 200,
-
-                                padding: EdgeInsets.only(
-
-                                  top: isCompact ? 10 : 20,
-
-                                  left: isCompact ? 14 : 32,
-
-                                  right: isCompact ? 14 : 32,
-
-                                  bottom: isCompact ? 24 : 140,
-
-                                ),
-
-                                gridDelegate: isCompact
-
-                              ? SliverGridDelegateWithFixedCrossAxisCount(
-
-                                  crossAxisCount: (MediaQuery.of(context).size.width / 130).floor().clamp(3, 7),
-
-                                        crossAxisSpacing: 10,
-
-                                        mainAxisSpacing: 12,
-
-                                        childAspectRatio: 0.47,
-
-                                      )
-
-                                    : const SliverGridDelegateWithMaxCrossAxisExtent(
-
-                                        maxCrossAxisExtent: 165,
-
-                                        childAspectRatio: 0.47,
-
-                                        crossAxisSpacing: 16,
-
-                                        mainAxisSpacing: 18,
-
+                                    return GridView.builder(
+                                      controller: _gridScrollController,
+                                      clipBehavior: Clip.none,
+                                      cacheExtent: 400,
+                                      padding: EdgeInsets.only(
+                                        top: isCompact ? 10 : 20,
+                                        left: horizPad,
+                                        right: horizPad,
+                                        bottom: isCompact ? 24 : 140,
                                       ),
-
-                                addAutomaticKeepAlives: false,
-                                itemCount: _items.length,
-
-                                itemBuilder: (context, index) {
-
-                                  final item = _items[index];
-
-                                  return LayoutBuilder(
-
-                                    builder: (context, constraints) {
-
-                                      return MediaCard(
-
-                                        item: item,
-
-                                        mediaService: (item.server != null && item.server != _mediaService.server)
-
-                                            ? PlexMediaService(server: item.server!)
-
-                                            : _mediaService,
-
-                                        bottomServerName: _isMultiServer
-
-                                            ? (item.server?.name ?? (item.server?.isJellyfin == true ? 'Jellyfin' : 'Plex'))
-
-                                            : null,
-
-                                        focusNode: _focusNodes.putIfAbsent(index, () => FocusNode()),
-
-                                        autofocus: !isCompact && index == (_lastSelectedIndex ?? 0),
-
-                                        enableHighlight: !isCompact,
-
-                                        width: constraints.maxWidth,
-
-                                        margin: EdgeInsets.zero,
-
-                                        onFocusChange: (focused) {
-
-                                          if (focused) _handleItemFocus(index, isCompact);
-
-                                        },
-
-                                        onTap: () => _openDetails(item, index),
-
-                                      );
-
-                                    },
-
-                                  );
-
-                                },
-
-                              ),
-
+                                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                                        crossAxisCount: cols,
+                                        crossAxisSpacing: crossSpacing,
+                                        mainAxisSpacing: isCompact ? 12 : 18,
+                                        childAspectRatio: 0.47,
+                                      ),
+                                      addAutomaticKeepAlives: false,
+                                      itemCount: _items.length,
+                                      itemBuilder: (context, index) {
+                                        final item = _items[index];
+                                        return LayoutBuilder(
+                                          builder: (context, constraints) {
+                                            return Focus(
+                                              canRequestFocus: false,
+                                              skipTraversal: true,
+                                              onKeyEvent: (node, event) {
+                                                if (isCompact || event is! KeyDownEvent) {
+                                                  return KeyEventResult.ignored;
+                                                }
+                                                final key = event.logicalKey;
+                                                if (key == LogicalKeyboardKey.arrowRight) {
+                                                  if ((index % cols) < cols - 1 && index + 1 < _items.length) {
+                                                    focusIndex(index + 1);
+                                                  }
+                                                  return KeyEventResult.handled;
+                                                } else if (key == LogicalKeyboardKey.arrowLeft) {
+                                                  if ((index % cols) > 0) {
+                                                    focusIndex(index - 1);
+                                                  }
+                                                  return KeyEventResult.handled;
+                                                } else if (key == LogicalKeyboardKey.arrowDown) {
+                                                  final nextIdx = index + cols;
+                                                  if (nextIdx < _items.length) {
+                                                    focusIndex(nextIdx);
+                                                  } else {
+                                                    final lastRowStart = ((_items.length - 1) ~/ cols) * cols;
+                                                    if (index < lastRowStart) {
+                                                      focusIndex(_items.length - 1);
+                                                    }
+                                                  }
+                                                  return KeyEventResult.handled;
+                                                } else if (key == LogicalKeyboardKey.arrowUp) {
+                                                  if (index < cols) {
+                                                    if (index == 0) {
+                                                      _backButtonFocusNode.requestFocus();
+                                                    } else {
+                                                      _homeButtonFocusNode.requestFocus();
+                                                    }
+                                                  } else {
+                                                    focusIndex(index - cols);
+                                                  }
+                                                  return KeyEventResult.handled;
+                                                }
+                                                return KeyEventResult.ignored;
+                                              },
+                                              child: MediaCard(
+                                                item: item,
+                                                mediaService: (item.server != null && item.server != _mediaService.server)
+                                                    ? PlexMediaService(server: item.server!)
+                                                    : _mediaService,
+                                                bottomServerName: _isMultiServer
+                                                    ? (item.server?.name ?? (item.server?.isJellyfin == true ? 'Jellyfin' : 'Plex'))
+                                                    : null,
+                                                focusNode: _focusNodes.putIfAbsent(index, () => FocusNode()),
+                                                autofocus: !isCompact && index == (_lastSelectedIndex ?? 0),
+                                                enableHighlight: !isCompact,
+                                                width: constraints.maxWidth,
+                                                margin: EdgeInsets.zero,
+                                                onFocusChange: (focused) {
+                                                  if (focused) {
+                                                    _lastFocusedGridIndex = index;
+                                                    _handleItemFocus(index, isCompact);
+                                                  }
+                                                },
+                                                onTap: () => _openDetails(item, index),
+                                              ),
+                                            );
+                                          },
+                                        );
+                                      },
+                                    );
+                                  },
+                                ),
                               ),
 
               ),
@@ -923,13 +968,10 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
                           onRight: () => _homeButtonFocusNode.requestFocus(),
 
                           onDown: () {
-
-                            if (_items.isNotEmpty && _focusNodes.containsKey(0)) {
-
-                              _focusNodes[0]?.requestFocus();
-
+                            if (_items.isNotEmpty) {
+                              final target = _lastFocusedGridIndex.clamp(0, _items.length - 1);
+                              _focusNodes[target]?.requestFocus();
                             }
-
                           },
 
                         ),
@@ -943,13 +985,10 @@ class _WatchlistScreenState extends State<WatchlistScreen> {
                           onLeft: () => _backButtonFocusNode.requestFocus(),
 
                           onDown: () {
-
-                            if (_items.isNotEmpty && _focusNodes.containsKey(0)) {
-
-                              _focusNodes[0]?.requestFocus();
-
+                            if (_items.isNotEmpty) {
+                              final target = _lastFocusedGridIndex.clamp(0, _items.length - 1);
+                              _focusNodes[target]?.requestFocus();
                             }
-
                           },
 
                         ),

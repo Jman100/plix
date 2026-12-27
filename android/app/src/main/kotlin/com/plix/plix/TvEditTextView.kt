@@ -56,6 +56,23 @@ class TvEditTextView(
             }
             return super.onKeyPreIme(keyCode, event)
         }
+
+        override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
+            if (isKeyboardOpen && (keyCode == KeyEvent.KEYCODE_DPAD_LEFT || keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+                val len = text?.length ?: 0
+                val cur = selectionStart.coerceIn(0, len)
+                isCursorVisible = true
+                if (keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                    setSelection((cur - 1).coerceAtLeast(0))
+                    return true
+                }
+                if (keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    setSelection((cur + 1).coerceAtMost(len))
+                    return true
+                }
+            }
+            return super.onKeyDown(keyCode, event)
+        }
     }
 
     private val editText: EditText = TvCustomEditText(context)
@@ -217,12 +234,22 @@ class TvEditTextView(
                                 channel.invokeMethod("onLeft", null)
                                 return@setOnKeyListener true
                             }
+                            val len = text?.length ?: 0
+                            val cur = selectionStart.coerceIn(0, len)
+                            isCursorVisible = true
+                            setSelection((cur - 1).coerceAtLeast(0))
+                            return@setOnKeyListener true
                         }
                         KeyEvent.KEYCODE_DPAD_RIGHT -> {
                             if (!isKeyboardOpen) {
                                 channel.invokeMethod("onRight", null)
                                 return@setOnKeyListener true
                             }
+                            val len = text?.length ?: 0
+                            val cur = selectionStart.coerceIn(0, len)
+                            isCursorVisible = true
+                            setSelection((cur + 1).coerceAtMost(len))
+                            return@setOnKeyListener true
                         }
                     }
                 }
